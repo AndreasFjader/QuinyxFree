@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" xmlns:sec="http://www.thymeleaf.org/extras/spring-security">
+<head th:replace="~{fragments/layout :: head('Schedule')}"></head>
+<body>
+<div th:replace="~{fragments/layout :: shell('schedule', ~{::main})}">
+<main class="page schedule-page" id="schedule"
+      th:attr="data-week=${weekStart},data-csrf-header=${_csrf.headerName},data-csrf-token=${_csrf.token},data-export-url=@{/schedule/export.csv},data-api=@{/api}">
+    <div th:if="${param.welcome}" class="alert success">Your account is ready. Click an empty slot to add your first shift.</div>
+
+    <div class="schedule-head">
+        <div>
+            <h1>Schedule</h1>
+            <div class="muted sub" id="week-sub">Loading…</div>
+        </div>
+        <div class="head-actions" sec:authorize="hasAnyRole('MANAGER','ADMIN')">
+            <button type="button" class="button" id="open-export">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg>
+                Export CSV
+            </button>
+        </div>
+    </div>
+
+    <div class="week-nav">
+        <a class="icon-link" th:href="@{/schedule(week=${weekStart.minusWeeks(1)})}" aria-label="Previous week">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>
+        </a>
+        <strong id="week-label" th:text="'Week ' + ${#temporals.format(weekStart, 'w')}">Week 51</strong>
+        <a class="icon-link" th:href="@{/schedule(week=${weekStart.plusWeeks(1)})}" aria-label="Next week">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+        </a>
+        <a class="today-link" th:href="@{/schedule}">Today</a>
+        <div class="spacer"></div>
+        <span class="muted hint" sec:authorize="hasAnyRole('MANAGER','ADMIN')">Click an empty slot to add a shift</span>
+    </div>
+
+    <div class="grid-wrap" id="grid" aria-live="polite"><p class="muted grid-loading">Loading the schedule…</p></div>
+
+    <div class="upgrade-banner" sec:authorize="hasAnyRole('MANAGER','ADMIN')">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#B23D59" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m22 7-8.5 8.5-5-5L2 17"></path><path d="M16 7h6v6"></path></svg>
+        <span>Growing? Quinyx handles compliance, time tracking and payroll — for teams of any size.</span>
+        <a href="https://www.quinyx.com" target="_blank" rel="noopener">See plans</a>
+    </div>
+
+    <div id="dlg-root"></div>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script th:src="@{/js/schedule.js}"></script>
+</main>
+</div>
+</body>
+</html>

@@ -20,6 +20,10 @@ public interface AbsenceRepository extends JpaRepository<Absence, Long> {
     @EntityGraph(attributePaths = "employee")
     Optional<Absence> findByIdAndOrganizationId(Long id, Long organizationId);
 
+    /** Absences with this status that touch the period from–to. */
+    List<Absence> findByOrganizationIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+            Long organizationId, AbsenceStatus status, java.time.LocalDate to, java.time.LocalDate from);
+
     long countByOrganizationIdAndStatus(Long organizationId, AbsenceStatus status);
 
     /** Rows of [employee id, number of pending requests]. */

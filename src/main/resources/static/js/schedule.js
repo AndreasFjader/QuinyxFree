@@ -1,0 +1,673 @@
+// Schedule page: the weekly grid and the shift dialog, ported from the schedule mock.
+// The server owns the data (/api/schedule, /api/shifts); this file renders it and edits one draft shift at a time.
+(function () {
+    'use strict';
+
+    const root = document.getElementById('schedule');
+    const API = root.dataset.api;
+    const CSRF = { header: root.dataset.csrfHeader, token: root.dataset.csrfToken };
+    const gridEl = document.getElementById('grid');
+    const dlgRoot = document.getElementById('dlg-root');
+    const toastEl = document.getElementById('toast');
+
+    const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const LONG_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+    let week = null;      // WeekDto from the server
+    let draft = null;     // the shift being created or edited
+    let drag = null;      // an ongoing timeline drag
+    let dialog = null;    // 'shift' | 'export' | null
+    let saving = false;
+
+    // ---------- small helpers ----------
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const mins = (t) => parseInt(t.slice(0, 2), 10) * 60 + parseInt(t.slice(3, 5), 10);
+    const toT = (m) => { m = ((m % 1440) + 1440) % 1440; return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+    const hrs = (a, b) => { let d = mins(b) - mins(a); if (d <= 0) d += 1440; return d / 60; };
+    const breakMins = (sh) => (sh.breaks || []).reduce((a, b) => a + ((mins(b.end) - mins(b.start) + 1440) % 1440), 0);
+    const fmtH = (h) => (Math.round(h * 10) / 10) + ' h';
+    const parseDate = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
+    const isoDate = (dt) => dt.toISOString().slice(0, 10);
+    const addDays = (iso, n) => { const d = parseDate(iso); d.setUTCDate(d.getUTCDate() + n); return isoDate(d); };
+    const dayIndex = (iso) => Math.round((parseDate(iso) - parseDate(week.weekStart)) / 86400000);
+    const longDate = (iso) => { const d = parseDate(iso); return LONG_DAYS[(d.getUTCDay() + 6) % 7] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; };
+    const isoWeek = (iso) => {
+        const d = parseDate(iso); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day + 3);
+        const firstThu = new Date(Date.UTC(d.getUTCFullYear(), 0, 4));
+        return 1 + Math.round(((d - firstThu) / 86400000 - 3 + ((firstThu.getUTCDay() + 6) % 7)) / 7);
+    };
+    const emp = (id) => week.employees.find((e) => e.id === id);
+    const tpl = (id) => week.templates.find((t) => t.id === id);
+    const shiftOn = (empId, date) => week.shifts.find((s) => s.employeeId === empId && s.date === date);
+    const absencesOn = (empId, date) => week.absences.filter((a) => a.employeeId === empId && a.date === date);
+
+    async function api(method, path, body) {
+        const headers = { 'Accept': 'application/json' };
+        if (body !== undefined) headers['Content-Type'] = 'application/json';
+        if (method !== 'GET') headers[CSRF.header] = CSRF.token;
+        const res = await fetch(API + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' });
+        let json = null;
+        try { json = await res.json(); } catch (_) { /* empty body */ }
+        if (!res.ok) throw new Error((json && json.error) || 'Something went wrong (' + res.status + ')');
+        return json;
+    }
+
+    let toastTimer;
+    function toast(text) {
+        toastEl.textContent = text;
+        toastEl.classList.remove('hidden');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 3500);
+    }
+
+    // ---------- the grid ----------
+    async function load() {
+        week = await api('GET', '/schedule?week=' + root.dataset.week);
+        renderGrid();
+    }
+
+    function renderGrid() {
+        const days = [0, 1, 2, 3, 4, 5, 6].map((i) => addDays(week.weekStart, i));
+        let total = 0;
+        const head = '<div class="g-row g-head"><div class="g-emp g-emp-head">Employee</div>' + days.map((d, i) => {
+            const today = d === week.today;
+            return '<div class="g-day' + (today ? ' today' : '') + '"><span class="g-dayname">' + DAY_NAMES[i] + '</span>'
+                + '<span class="g-daynum' + (today ? ' is-today' : '') + '">' + parseDate(d).getUTCDate() + '</span></div>';
+        }).join('') + '</div>';
+
+        const rows = week.employees.map((e) => {
+            let h = 0;
+            const cells = days.map((d, i) => {
+                const sh = shiftOn(e.id, d);
+                const abs = absencesOn(e.id, d);
+                let inner = abs.map((a) => '<span class="abs-chip type-' + a.type.toLowerCase() + '">' + esc(a.label) + '</span>').join('');
+                if (sh) {
+                    const bm = breakMins(sh);
+                    h += hrs(sh.start, sh.end) - bm / 60;
+                    const label = 'Shift for ' + e.name + ', ' + LONG_DAYS[i] + ' ' + sh.start + '–' + sh.end + ', ' + sh.title;
+                    const body = '<span class="s-time">' + sh.start + '–' + sh.end + '</span><span class="s-title">' + esc(sh.title) + '</span>'
+                        + (bm ? '<span class="s-break">' + bm + ' min break</span>' : '');
+                    inner += week.canEdit
+                        ? '<button type="button" class="shift t-' + esc(sh.tint) + '" data-action="edit" data-id="' + sh.id + '" aria-haspopup="dialog" aria-label="Edit ' + esc(label) + '">' + body + '</button>'
+                        : '<div class="shift is-static t-' + esc(sh.tint) + '" aria-label="' + esc(label) + '">' + body + '</div>';
+                } else if (week.canEdit) {
+                    inner += '<button type="button" class="add" data-action="add" data-emp="' + e.id + '" data-date="' + d + '" aria-haspopup="dialog" aria-label="Add shift for ' + esc(e.name) + ' on ' + DAY_NAMES[i] + ' ' + parseDate(d).getUTCDate() + '">+</button>';
+                }
+                return '<div class="cell' + (d === week.today ? ' today' : '') + '">' + inner + '</div>';
+            }).join('');
+            total += h;
+            return '<div class="g-row"><div class="g-emp"><div class="avatar t-' + e.tint + '">' + esc(e.initials) + '</div><div>'
+                + '<div class="g-name">' + esc(e.name) + '</div><div class="g-meta">' + esc(e.role) + ' · ' + Math.round(h) + ' h</div></div></div>'
+                + cells + '</div>';
+        }).join('');
+
+        const foot = week.canEdit
+            ? '<div class="g-foot"><a class="add-emp" href="' + root.dataset.api.replace(/\/api$/, '') + '/users/new"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add employee</a></div>'
+            : '';
+        gridEl.innerHTML = '<div class="grid-inner">' + head + rows + foot + '</div>';
+
+        const first = parseDate(days[0]), last = parseDate(days[6]);
+        const span = first.getUTCMonth() === last.getUTCMonth()
+            ? first.getUTCDate() + '–' + last.getUTCDate() + ' ' + MONTHS[last.getUTCMonth()] + ' ' + last.getUTCFullYear()
+            : first.getUTCDate() + ' ' + MONTHS[first.getUTCMonth()] + ' – ' + last.getUTCDate() + ' ' + MONTHS[last.getUTCMonth()] + ' ' + last.getUTCFullYear();
+        document.getElementById('week-label').textContent = 'Week ' + isoWeek(week.weekStart);
+        document.getElementById('week-sub').textContent = 'Week ' + isoWeek(week.weekStart) + ' · ' + span + ' · '
+            + week.employees.length + (week.employees.length === 1 ? ' employee' : ' employees') + ' · ' + Math.round(total) + ' h scheduled';
+    }
+
+    gridEl.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-action]');
+        if (!btn) return;
+        if (btn.dataset.action === 'add') openNew(Number(btn.dataset.emp), btn.dataset.date, btn);
+        if (btn.dataset.action === 'edit') openEdit(Number(btn.dataset.id), btn);
+    });
+
+    // ---------- opening the dialog ----------
+    let returnFocus = null;
+    let seq = 0;
+    const newId = () => 'b' + (++seq);
+    const tplBreaks = (t) => (t.breaks || []).map((b) => ({ id: newId(), start: b.start, end: b.end }));
+    const plainBreaks = (bs) => bs.filter((b) => b.start && b.end).map((b) => ({ start: b.start, end: b.end }));
+    const sig = (start, end, bs) => start + '-' + end + '|' + plainBreaks(bs).map((b) => b.start + '-' + b.end).sort().join(',');
+
+    function openNew(empId, date, from) {
+        const t = tpl(week.recentTemplateIds[0]);
+        const base = { id: null, empId, date, breaks: [], listOpen: false, created: false, error: '' };
+        draft = t ? { ...base, title: t.title, start: t.start, end: t.end, tint: t.tint, tplId: t.id, breaks: tplBreaks(t) }
+            : { ...base, title: '', start: '09:00', end: '17:00', tint: emp(empId).tint, tplId: null };
+        returnFocus = from;
+        dialog = 'shift';
+        render({ focus: 'shift-dlg-title' });
+    }
+
+    function openEdit(id, from) {
+        const sh = week.shifts.find((s) => s.id === id);
+        if (!sh) return;
+        const t = week.templates.find((x) => x.title.toLowerCase() === sh.title.toLowerCase());
+        draft = {
+            id: sh.id, empId: sh.employeeId, date: sh.date, title: sh.title, start: sh.start, end: sh.end, tint: sh.tint,
+            tplId: t ? t.id : null, breaks: sh.breaks.map((b) => ({ id: newId(), start: b.start, end: b.end })),
+            listOpen: false, created: false, error: '',
+        };
+        returnFocus = from;
+        dialog = 'shift';
+        render({ focus: 'shift-dlg-title' });
+    }
+
+    function close() {
+        dialog = null; draft = null; drag = null;
+        dlgRoot.innerHTML = '';
+        document.body.classList.remove('dlg-open');
+        if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
+    }
+
+    // ---------- timeline maths (same as the mock) ----------
+    function tlBase(d) {
+        const s = mins(d.start); let e = mins(d.end); if (e <= s) e += 1440;
+        const breaks = d.breaks.filter((b) => b.start && b.end).map((b) => ({
+            id: b.id, s: s + ((mins(b.start) - s + 1440) % 1440), e: s + ((mins(b.end) - s + 1440) % 1440),
+        }));
+        return { s, e, breaks };
+    }
+    function tlApply(desc, g, d) {
+        const cl = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+        const ok = g.breaks.filter((b) => b.e > b.s && b.s >= g.s && b.e <= g.e);
+        const firstB = ok.length ? Math.min(...ok.map((b) => b.s)) : g.e;
+        const lastB = ok.length ? Math.max(...ok.map((b) => b.e)) : g.s;
+        if (desc.kind === 'shift') {
+            const dd = cl(d, -g.s, 1439 - g.s);
+            return { s: g.s + dd, e: g.e + dd, breaks: g.breaks.map((b) => ({ ...b, s: b.s + dd, e: b.e + dd })) };
+        }
+        if (desc.kind === 'shiftStart') return { ...g, s: cl(g.s + d, Math.max(0, g.e - 1440 + 15), Math.min(g.e - 15, firstB)) };
+        if (desc.kind === 'shiftEnd') return { ...g, e: cl(g.e + d, Math.max(g.s + 15, lastB), g.s + 1440) };
+        return { ...g, breaks: g.breaks.map((b) => {
+            if (b.id !== desc.id) return b;
+            if (desc.kind === 'break') { const len = Math.max(15, b.e - b.s); const ns = cl(b.s + d, g.s, g.e - len); return { ...b, s: ns, e: ns + len }; }
+            if (desc.kind === 'breakStart') return { ...b, s: cl(b.s + d, g.s, b.e - 15) };
+            return { ...b, e: cl(b.e + d, b.s + 15, g.e) };
+        }) };
+    }
+    const tlAxis = (g) => [Math.max(0, Math.floor(g.s / 60) * 60 - 60), Math.min(2880, Math.ceil(g.e / 60) * 60 + 60)];
+    function tlCommit(g) {
+        draft = { ...draft, start: toT(g.s), end: toT(g.e), breaks: draft.breaks.map((b) => {
+            const nb = g.breaks.find((x) => x.id === b.id);
+            return nb ? { ...b, start: toT(nb.s), end: toT(nb.e) } : b;
+        }) };
+    }
+
+    // ---------- derived state for the dialog ----------
+    function derive() {
+        const d = draft, tpls = week.templates;
+        const q = d.title.trim(), ql = q.toLowerCase();
+        const exact = tpls.find((t) => t.title.toLowerCase() === ql);
+        const found = ql ? tpls.filter((t) => t.title.toLowerCase().includes(ql)) : tpls;
+        const canCreate = !!q && !exact;
+        const L = d.start && d.end ? hrs(d.start, d.end) * 60 : 0;
+        const rel = (t) => (mins(t) - mins(d.start) + 1440) % 1440;
+        const spans = d.breaks.map((b) => (b.start && b.end && d.start) ? [rel(b.start), rel(b.end) === 0 && mins(b.end) !== mins(d.start) ? 1440 : rel(b.end)] : null);
+        let breakErr = false, breakTotal = 0;
+        const breakRows = d.breaks.map((b, j) => {
+            const sp = spans[j];
+            let err = '';
+            if (!sp) err = 'Add a start and an end time.';
+            else if (sp[0] >= L || sp[1] > L) err = 'The break must be within the shift (' + d.start + '–' + d.end + ').';
+            else if (sp[1] <= sp[0]) err = 'The break must end after it starts.';
+            else if (spans.some((o, k) => k !== j && o && o[1] > o[0] && sp[0] < o[1] && o[0] < sp[1])) err = 'Breaks can\'t overlap.';
+            if (err) breakErr = true; else breakTotal += sp[1] - sp[0];
+            return { b, err, len: !err && sp ? (sp[1] - sp[0]) + ' min' : '' };
+        });
+        const clash = week.shifts.find((s) => s.employeeId === d.empId && s.date === d.date && s.id !== d.id);
+        const away = absencesOn(d.empId, d.date);
+        const recent = week.recentTemplateIds.map(tpl).filter(Boolean).slice(0, 4);
+        const updatable = !!exact && !!d.start && !!d.end && d.start !== d.end && !breakErr
+            && sig(exact.start, exact.end, exact.breaks || []) !== sig(d.start, d.end, d.breaks);
+        return { q, exact, found, canCreate, breakRows, breakErr, breakTotal, clash, away, recent, updatable,
+            canSave: !!q && !!d.start && !!d.end && d.start !== d.end && !breakErr && !!d.date };
+    }
+
+    function paidText(d, v) {
+        return (d.start && d.end && d.start !== d.end)
+            ? fmtH(hrs(d.start, d.end) - v.breakTotal / 60) + (v.breakTotal ? ' paid' : '') + (mins(d.end) <= mins(d.start) ? ' · ends next day' : '')
+            : '—';
+    }
+
+    // While a time or date field is being typed in, only refresh what depends on it; the full render waits for blur,
+    // so the browser's own segment editing isn't interrupted.
+    function lightRefresh() {
+        const v = derive();
+        const paid = dlgRoot.querySelector('.paid');
+        if (paid) paid.textContent = paidText(draft, v);
+        const btn = dlgRoot.querySelector('#save-shift');
+        if (btn) btn.disabled = !(v.canSave && !saving);
+        if (draft.start && draft.end && dlgRoot.querySelector('[data-track]')) paintTimeline(tlBase(draft));
+    }
+    let pendingFull = false;
+
+    // ---------- rendering the dialog ----------
+    function render(opts) {
+        opts = opts || {};
+        pendingFull = false;
+        const active = document.activeElement;
+        const keepFocus = opts.focus || (active && dlgRoot.contains(active) && active.id ? active.id : null);
+        const caret = active && active.id === keepFocus && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
+        const scroll = dlgRoot.querySelector('.dlg') ? dlgRoot.querySelector('.dlg').scrollTop : 0;
+
+        if (dialog === 'shift') dlgRoot.innerHTML = shiftDialogHtml();
+        else if (dialog === 'export') dlgRoot.innerHTML = exportDialogHtml();
+        else { dlgRoot.innerHTML = ''; return; }
+        document.body.classList.add('dlg-open');
+        const box = dlgRoot.querySelector('.dlg'); if (box) box.scrollTop = scroll;
+
+        if (keepFocus) {
+            const el = document.getElementById(keepFocus);
+            if (el) {
+                el.focus({ preventScroll: true });
+                if (caret && typeof el.setSelectionRange === 'function') { try { el.setSelectionRange(caret[0], caret[1]); } catch (_) { /* not a text field */ } }
+            }
+        }
+        if (dialog === 'shift') paintTimeline(drag ? tlApply(drag.desc, drag.base, drag.delta) : tlBase(draft));
+    }
+
+    const ICON_PLUS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>';
+    const ICON_BIN = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"></path></svg>';
+    const ICON_WARN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>';
+    const ICON_REFRESH = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path></svg>';
+    const updateTplText = (t) => {
+        const bs = plainBreaks(draft.breaks);
+        return 'Update the ' + t.title + ' template to ' + draft.start + '–' + draft.end
+            + (bs.length ? ' with breaks ' + bs.map((b) => b.start + '–' + b.end).join(', ') : ' with no breaks');
+    };
+    const ICON_ALERT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg>';
+
+    function shiftDialogHtml() {
+        const d = draft, v = derive();
+        const who = emp(d.empId);
+        const quick = v.recent.length ? '<div class="d-section"><div class="d-label">Recent shifts</div><div class="chips">'
+            + v.recent.map((t) => '<button type="button" class="chip' + (d.tplId === t.id ? ' is-on' : '') + '" aria-pressed="' + (d.tplId === t.id) + '" data-pick="' + t.id + '" id="chip-' + t.id + '">'
+                + '<span class="dot t-' + esc(t.tint) + '"></span>' + esc(t.title) + '<span class="chip-time">' + t.start + '–' + t.end + '</span></button>').join('')
+            + '</div></div>' : '';
+
+        const timeline = (d.start && d.end) ? '<div class="d-section">'
+            + '<div class="tl-head"><span class="d-label">Drag to move · drag edges to change times</span><span class="tl-live" aria-live="polite"></span>'
+            + '<button type="button" class="text-btn" data-do="add-break" id="add-break">' + ICON_PLUS + 'Add break</button></div>'
+            + '<div class="tl-track" data-track="1"><div class="tl-ticks"></div>'
+            + '<div class="tl-box"><button type="button" class="tl-shift t-' + esc(d.tint || 'sage') + '" data-tl="shift" id="tl-shift"></button>'
+            + '<button type="button" class="tl-h tl-h-l" role="slider" aria-label="Shift start" data-tl="shiftStart" id="tl-start"></button>'
+            + '<button type="button" class="tl-h tl-h-r" role="slider" aria-label="Shift end" data-tl="shiftEnd" id="tl-end"></button>'
+            + d.breaks.filter((b) => b.start && b.end).map((b) => {
+                const row = v.breakRows.find((r) => r.b.id === b.id) || {};
+                return '<div class="tl-bbox" data-bbox="' + b.id + '"><button type="button" class="tl-brk' + (row.err ? ' is-bad' : '') + '" data-tl="break" data-bid="' + b.id + '" id="tl-b-' + b.id + '"></button>'
+                    + '<button type="button" class="tl-h tl-h-l" role="slider" aria-label="Break start" data-tl="breakStart" data-bid="' + b.id + '" id="tl-bs-' + b.id + '"></button>'
+                    + '<button type="button" class="tl-h tl-h-r" role="slider" aria-label="Break end" data-tl="breakEnd" data-bid="' + b.id + '" id="tl-be-' + b.id + '"></button></div>';
+            }).join('')
+            + '</div></div>'
+            + '<div class="warn warn-i" id="cover-warn" role="status" hidden>' + ICON_WARN + '<span></span></div>'
+            + '</div>' : '';
+
+        const listOpen = d.listOpen && (v.found.length > 0 || v.canCreate);
+        const list = listOpen ? '<div id="tpl-list" role="listbox" aria-label="Shift templates" class="combo-list">'
+            + v.found.map((t) => '<button type="button" class="opt" role="option" aria-selected="' + (d.tplId === t.id) + '" data-pick="' + t.id + '" tabindex="-1">'
+                + '<span class="dot t-' + esc(t.tint) + '"></span><span class="opt-title">' + esc(t.title) + '</span><span class="opt-time">' + t.start + '–' + t.end + '</span></button>').join('')
+            + (v.canCreate ? '<button type="button" class="opt opt-new" role="option" aria-selected="false" data-do="create" tabindex="-1">' + ICON_PLUS + 'Save “' + esc(v.q) + '” as a new shift</button>' : '')
+            + '</div>' : '';
+
+        const warn = (v.clash ? '<div class="warn" role="status">' + esc(who.name) + ' already has ' + esc(v.clash.title) + ' ' + v.clash.start + '–' + v.clash.end + ' on this day. Saving replaces it.</div>' : '')
+            + v.away.map((a) => '<div class="warn" role="status">' + esc(who.name) + ' is away this day (' + esc(a.label.toLowerCase()) + ').</div>').join('');
+
+        const paid = paidText(d, v);
+
+        const breaks = '<div class="d-section"><div class="d-label">Breaks</div>'
+            + (d.breaks.length === 0 ? '<div class="muted small">No breaks.</div>' : '')
+            + v.breakRows.map((r, j) => '<div class="break-row"><div class="d-row">'
+                + '<label class="fld">Break start<input class="inp' + (r.err ? ' is-bad' : '') + '" type="time" value="' + esc(r.b.start) + '" data-bfield="start" data-bid="' + r.b.id + '" id="bs-' + r.b.id + '"' + (r.err ? ' aria-invalid="true"' : '') + '></label>'
+                + '<label class="fld">Break end<input class="inp' + (r.err ? ' is-bad' : '') + '" type="time" value="' + esc(r.b.end) + '" data-bfield="end" data-bid="' + r.b.id + '" id="be-' + r.b.id + '"' + (r.err ? ' aria-invalid="true"' : '') + '></label>'
+                + '<div class="break-len">' + r.len + '</div>'
+                + '<button type="button" class="icon-btn" aria-label="Remove break ' + (j + 1) + '" data-do="remove-break" data-bid="' + r.b.id + '">' + ICON_BIN + '</button></div>'
+                + (r.err ? '<div class="err" role="alert">' + ICON_ALERT + esc(r.err) + '</div>' : '')
+                + '<div class="err cov-note" data-cov="' + r.b.id + '" hidden>' + ICON_WARN + '<span></span></div>' + '</div>').join('')
+            + '</div>';
+
+        return '<div class="overlay" data-do="backdrop"><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="shift-dlg-title">'
+            + '<div><h2 id="shift-dlg-title" tabindex="-1">' + (d.id ? 'Edit shift' : 'New shift') + '</h2><div class="muted">' + esc(who.name) + ' · ' + longDate(d.date) + '</div></div>'
+            + quick + timeline
+            + '<div class="fld"><label for="shift-name">Shift title</label><div class="combo">'
+            + '<input id="shift-name" class="inp" type="text" role="combobox" aria-autocomplete="list" aria-expanded="' + listOpen + '" aria-controls="tpl-list" autocomplete="off" maxlength="80" placeholder="Search templates or name a new shift" value="' + esc(d.title) + '">'
+            + list + '</div>'
+            + (v.canCreate && !listOpen ? '<span class="muted small">New shift — it is saved as a template when you save.</span>' : '')
+            + '</div>'
+            + '<div class="d-row"><div class="fld grow"><label for="shift-emp">Assigned to</label><select id="shift-emp" class="inp">'
+            + week.employees.map((e) => '<option value="' + e.id + '"' + (e.id === d.empId ? ' selected' : '') + '>' + esc(e.name) + '</option>').join('')
+            + '</select></div><div class="fld"><label for="shift-date">Date</label><input id="shift-date" class="inp" type="date" value="' + d.date + '"></div></div>'
+            + warn
+            + '<div class="d-row end"><label class="fld">Start<input id="shift-start" class="inp" type="time" value="' + esc(d.start) + '"></label>'
+            + '<label class="fld">End<input id="shift-end" class="inp" type="time" value="' + esc(d.end) + '"></label>'
+            + '<div class="paid">' + paid + '</div></div>'
+            + breaks
+            + (d.error ? '<div class="err" role="alert">' + ICON_ALERT + esc(d.error) + '</div>' : '')
+            + '<div class="d-actions">'
+            + '<div class="push-left d-left">'
+            + (d.id ? '<button type="button" class="text-btn danger" data-do="delete"' + (v.updatable ? ' aria-label="Delete shift" title="Delete shift">' + ICON_BIN : '>' + ICON_BIN + 'Delete shift') + '</button>' : '')
+            + (v.updatable ? '<button type="button" class="text-btn" data-do="update-template" id="update-tpl" title="' + esc(updateTplText(v.exact)) + '" aria-label="' + esc(updateTplText(v.exact)) + '">' + ICON_REFRESH + 'Update “' + esc(v.exact.title) + '”</button>' : '')
+            + '</div>'
+            + '<button type="button" class="text-btn" data-do="close">Cancel</button>'
+            + '<button type="button" class="button" data-do="save" id="save-shift"' + (v.canSave && !saving ? '' : ' disabled') + '>' + (saving ? 'Saving…' : d.id ? 'Save changes' : 'Add shift') + '</button>'
+            + '</div></div></div>';
+    }
+
+    // Parts of each break when nobody else scheduled that day is working (their own breaks count as not working).
+    // Only checked when someone else is scheduled that day; shifts running over from the day before don't count.
+    function coverage(g) {
+        const others = week.shifts.filter((s) => s.date === draft.date && s.employeeId !== draft.empId && s.id !== draft.id)
+            .map((s) => tlBase({ start: s.start, end: s.end, breaks: s.breaks.map((b, j) => ({ id: j, start: b.start, end: b.end })) }));
+        const gaps = {};
+        if (!others.length) return gaps;
+        const working = (m) => others.some((o) => m >= o.s && m < o.e && !o.breaks.some((b) => m >= b.s && m < b.e));
+        g.breaks.forEach((b) => {
+            if (!(b.e > b.s && b.s >= g.s && b.e <= g.e)) return;
+            const out = []; let from = null;
+            for (let m = b.s; m <= b.e; m++) {
+                const gap = m < b.e && !working(m);
+                if (gap && from === null) from = m;
+                if (!gap && from !== null) { out.push(toT(from) + '–' + toT(m)); from = null; }
+            }
+            if (out.length) gaps[b.id] = out;
+        });
+        return gaps;
+    }
+
+    function paintCoverage(g) {
+        const bad = new Set(derive().breakRows.filter((r) => r.err).map((r) => r.b.id));
+        const gaps = coverage(g);
+        Object.keys(gaps).forEach((id) => { if (bad.has(id)) delete gaps[id]; });
+        dlgRoot.querySelectorAll('.tl-brk').forEach((el) => el.classList.toggle('is-warn', !!gaps[el.dataset.bid]));
+        dlgRoot.querySelectorAll('[data-cov]').forEach((el) => {
+            const u = gaps[el.dataset.cov];
+            el.hidden = !u;
+            el.lastChild.textContent = u ? 'Nobody else is working ' + u.join(', ') + '.' : '';
+        });
+        const box = dlgRoot.querySelector('#cover-warn');
+        if (box) {
+            const all = [].concat(...Object.values(gaps));
+            box.hidden = !all.length;
+            box.lastChild.textContent = all.length ? 'Nobody else is working ' + all.join(', ') + ' on ' + LONG_DAYS[(parseDate(draft.date).getUTCDay() + 6) % 7]
+                + ' — everyone scheduled is on break or off then. Move the break so someone covers.' : '';
+        }
+    }
+
+    // Moves the timeline's pieces without rebuilding them, so a drag keeps its pointer.
+    function paintTimeline(g) {
+        const track = dlgRoot.querySelector('[data-track]');
+        if (!track) return;
+        const ax = tlAxis(g), span = ax[1] - ax[0];
+        const pct = (v) => (Math.min(Math.max(v - ax[0], 0), span) / span * 100) + '%';
+        let ticks = '';
+        for (let h = ax[0]; h <= ax[1]; h += 60) ticks += '<div class="tl-tick" style="left:' + ((h - ax[0]) / span * 100) + '%"><span>' + String((h / 60) % 24).padStart(2, '0') + '</span></div>';
+        track.querySelector('.tl-ticks').innerHTML = ticks;
+        const box = track.querySelector('.tl-box');
+        box.style.left = pct(g.s);
+        box.style.width = ((Math.min(g.e, ax[1]) - Math.max(g.s, ax[0])) / span * 100) + '%';
+        const sh = box.querySelector('.tl-shift');
+        sh.textContent = (draft.title || 'Shift') + '  ' + toT(g.s) + '–' + toT(g.e);
+        sh.setAttribute('aria-label', 'Move shift ' + toT(g.s) + '–' + toT(g.e) + '. Arrow keys move it 15 minutes.');
+        box.querySelector('#tl-start').setAttribute('aria-valuetext', toT(g.s));
+        box.querySelector('#tl-end').setAttribute('aria-valuetext', toT(g.e));
+        const sw = g.e - g.s;
+        g.breaks.forEach((b) => {
+            const bb = box.querySelector('[data-bbox="' + b.id + '"]');
+            if (!bb) return;
+            bb.style.left = ((b.s - g.s) / sw * 100) + '%';
+            bb.style.width = (Math.max(0, b.e - b.s) / sw * 100) + '%';
+            bb.querySelector('.tl-brk').setAttribute('aria-label', 'Move break ' + toT(b.s) + '–' + toT(b.e) + '. Arrow keys move it 15 minutes.');
+            bb.querySelector('[data-tl="breakStart"]').setAttribute('aria-valuetext', toT(b.s));
+            bb.querySelector('[data-tl="breakEnd"]').setAttribute('aria-valuetext', toT(b.e));
+        });
+        paintCoverage(g);
+        const live = dlgRoot.querySelector('.tl-live');
+        if (live) live.textContent = drag ? toT(g.s) + '–' + toT(g.e) + g.breaks.filter((b) => b.e > b.s).map((b) => ' · break ' + toT(b.s) + '–' + toT(b.e)).join('') : '';
+    }
+
+    function exportDialogHtml() {
+        const from = week.weekStart, to = addDays(week.weekStart, 6);
+        return '<div class="overlay" data-do="backdrop"><div class="dlg dlg-small" role="dialog" aria-modal="true" aria-labelledby="export-title">'
+            + '<h2 id="export-title">Export schedule</h2>'
+            + '<p class="muted">Pick the period. You get a CSV file with one row per shift: date, employee, shift, times, breaks and paid hours.</p>'
+            + '<div class="d-row"><label class="fld grow">From<input class="inp" type="date" id="export-from" value="' + from + '"></label>'
+            + '<label class="fld grow">To<input class="inp" type="date" id="export-to" value="' + to + '"></label></div>'
+            + '<div class="d-actions"><button type="button" class="text-btn" data-do="close">Cancel</button>'
+            + '<button type="button" class="button" data-do="export" id="do-export">Download CSV</button></div>'
+            + '</div></div>';
+    }
+
+    // ---------- dialog events ----------
+    const selectTemplate = (t) => { draft = { ...draft, title: t.title, start: t.start, end: t.end, tint: t.tint, tplId: t.id, breaks: tplBreaks(t), listOpen: false }; };
+    function createFromQuery() {
+        const q = draft.title.trim();
+        if (!q) return;
+        draft = { ...draft, title: q, tplId: null, listOpen: false, created: true,
+            tint: ['sage', 'sand', 'sky', 'lilac', 'blush'][week.templates.length % 5] };
+    }
+
+    dlgRoot.addEventListener('click', async (ev) => {
+        if (ev.target.matches('[data-do="backdrop"]')) { close(); return; }
+        const pick = ev.target.closest('[data-pick]');
+        if (pick) { selectTemplate(tpl(Number(pick.dataset.pick))); render({ focus: pick.id || 'shift-name' }); return; }
+        const btn = ev.target.closest('[data-do]');
+        if (!btn) return;
+        const what = btn.dataset.do;
+        if (what === 'close') close();
+        if (what === 'create') { createFromQuery(); render({ focus: 'shift-name' }); }
+        if (what === 'add-break') {
+            const L = hrs(draft.start, draft.end) * 60;
+            const last = draft.breaks[draft.breaks.length - 1];
+            let mid = Math.max(0, Math.round((L / 2 - 15) / 30) * 30);
+            if (last && last.end) mid = Math.min(Math.max(0, L - 30), ((mins(last.end) - mins(draft.start) + 1440) % 1440) + 60);
+            draft = { ...draft, breaks: [...draft.breaks, { id: newId(), start: toT(mins(draft.start) + mid), end: toT(mins(draft.start) + mid + 30) }] };
+            render({ focus: 'add-break' });
+        }
+        if (what === 'remove-break') { draft = { ...draft, breaks: draft.breaks.filter((b) => b.id !== btn.dataset.bid) }; render(); }
+        if (what === 'save') await save();
+        if (what === 'delete') await remove();
+        if (what === 'update-template') await updateTemplate();
+        if (what === 'export') doExport();
+    });
+
+    dlgRoot.addEventListener('input', (ev) => {
+        const t = ev.target;
+        if (!draft) return;
+        if (t.id === 'shift-name') {
+            const hit = week.templates.find((x) => x.title.toLowerCase() === t.value.trim().toLowerCase());
+            draft = { ...draft, title: t.value, tplId: hit ? hit.id : null, tint: hit ? hit.tint : draft.tint, listOpen: true, created: false };
+            render();
+        } else if (t.id === 'shift-start' || t.id === 'shift-end') {
+            if (!t.value) return;
+            draft = { ...draft, [t.id === 'shift-start' ? 'start' : 'end']: t.value };
+            pendingFull = true; lightRefresh();
+        } else if (t.dataset.bfield) {
+            draft = { ...draft, breaks: draft.breaks.map((b) => b.id === t.dataset.bid ? { ...b, [t.dataset.bfield]: t.value } : b) };
+            pendingFull = true; lightRefresh();
+        } else if (t.id === 'shift-date') {
+            if (t.value) { draft = { ...draft, date: t.value }; pendingFull = true; lightRefresh(); }
+        }
+    });
+
+    dlgRoot.addEventListener('change', (ev) => {
+        if (ev.target.id === 'shift-emp' && draft) { draft = { ...draft, empId: Number(ev.target.value) }; render(); }
+    });
+
+    dlgRoot.addEventListener('focusin', (ev) => {
+        if (ev.target.id === 'shift-name' && draft && !draft.listOpen) { draft = { ...draft, listOpen: true }; render(); }
+    });
+
+    dlgRoot.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') {
+            if (draft && draft.listOpen) { ev.preventDefault(); draft = { ...draft, listOpen: false }; render(); return; }
+            ev.preventDefault(); close(); return;
+        }
+        if (ev.key === 'Tab') trapFocus(ev);
+        if (ev.target.id === 'shift-name' && ev.key === 'Enter') {
+            ev.preventDefault();
+            const v = derive();
+            if (v.exact) selectTemplate(v.exact);
+            else if (v.found.length === 1) selectTemplate(v.found[0]);
+            else if (v.canCreate) createFromQuery();
+            render();
+            return;
+        }
+        if (ev.target.id === 'shift-name' && ev.key === 'ArrowDown') {
+            const first = dlgRoot.querySelector('#tpl-list .opt');
+            if (first) { ev.preventDefault(); first.focus(); }
+            return;
+        }
+        if (ev.target.classList.contains('opt') && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+            ev.preventDefault();
+            const opts = [...dlgRoot.querySelectorAll('#tpl-list .opt')];
+            const i = opts.indexOf(ev.target) + (ev.key === 'ArrowDown' ? 1 : -1);
+            if (i < 0) dlgRoot.querySelector('#shift-name').focus(); else if (opts[i]) opts[i].focus();
+            return;
+        }
+        const tl = ev.target.closest('[data-tl]');
+        if (tl) {
+            const step = ev.shiftKey ? 60 : 15;
+            const d = ev.key === 'ArrowLeft' || ev.key === 'ArrowDown' ? -step : ev.key === 'ArrowRight' || ev.key === 'ArrowUp' ? step : 0;
+            if (!d) return;
+            ev.preventDefault();
+            tlCommit(tlApply({ kind: tl.dataset.tl, id: tl.dataset.bid }, tlBase(draft), d));
+            render({ focus: tl.id });
+        }
+    });
+
+    // Closes the template list when focus leaves the title field and its list.
+    dlgRoot.addEventListener('focusout', () => {
+        setTimeout(() => {
+            if (!draft) return;
+            if (pendingFull) {
+                render();
+                return;
+            }
+            if (!draft.listOpen) return;
+            const a = document.activeElement;
+            if (a && (a.id === 'shift-name' || a.closest('#tpl-list'))) return;
+            draft = { ...draft, listOpen: false };
+            render();
+        }, 0);
+    });
+
+    function trapFocus(ev) {
+        const els = [...dlgRoot.querySelectorAll('button:not([disabled]), input, select')].filter((e) => e.offsetParent !== null);
+        if (!els.length) return;
+        const first = els[0], last = els[els.length - 1];
+        if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+        else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+    }
+
+    // Keep focus in the title field while a template in its list is clicked (Safari doesn't focus buttons on click).
+    dlgRoot.addEventListener('mousedown', (ev) => { if (ev.target.closest('#tpl-list')) ev.preventDefault(); });
+
+    // ---------- timeline dragging ----------
+    dlgRoot.addEventListener('pointerdown', (ev) => {
+        const el = ev.target.closest('[data-tl]');
+        if (!el || (ev.button !== undefined && ev.button !== 0)) return;
+        ev.preventDefault();
+        el.focus({ preventScroll: true });
+        try { el.setPointerCapture(ev.pointerId); } catch (_) { /* older browsers */ }
+        const track = el.closest('[data-track]');
+        const base = tlBase(draft);
+        const ax = tlAxis(base);
+        drag = { desc: { kind: el.dataset.tl, id: el.dataset.bid }, x0: ev.clientX, ppm: track.getBoundingClientRect().width / (ax[1] - ax[0]), base, delta: 0, el };
+        track.classList.add('is-dragging');
+    });
+    dlgRoot.addEventListener('pointermove', (ev) => {
+        if (!drag) return;
+        const delta = Math.round((ev.clientX - drag.x0) / drag.ppm / 15) * 15;
+        if (delta === drag.delta) return;
+        drag.delta = delta;
+        paintTimeline(tlApply(drag.desc, drag.base, delta));
+    });
+    function endDrag(ev, commit) {
+        if (!drag) return;
+        try { drag.el.releasePointerCapture(ev.pointerId); } catch (_) { /* already released */ }
+        const g = tlApply(drag.desc, drag.base, drag.delta);
+        const focusId = drag.el.id;
+        drag = null;
+        if (commit) tlCommit(g);
+        render({ focus: focusId });
+    }
+    dlgRoot.addEventListener('pointerup', (ev) => endDrag(ev, true));
+    dlgRoot.addEventListener('pointercancel', (ev) => endDrag(ev, false));
+
+    // ---------- saving ----------
+    async function save() {
+        const v = derive();
+        if (!v.canSave || saving) return;
+        saving = true; draft = { ...draft, error: '' }; render();
+        try {
+            const res = await api('POST', '/shifts', {
+                id: draft.id, employeeId: draft.empId, date: draft.date, start: draft.start, end: draft.end,
+                title: v.q, breaks: draft.breaks.map((b) => ({ start: b.start, end: b.end })),
+            });
+            const wasEdit = !!draft.id;
+            const date = draft.date;
+            saving = false;
+            close();
+            await load();
+            const outside = dayIndex(date) < 0 || dayIndex(date) > 6;
+            toast((wasEdit ? 'Shift updated' : 'Shift added') + (res.templateCreated ? ' · “' + res.template.title + '” saved as a template' : '')
+                + (res.replacedShiftId ? ' · replaced the earlier shift' : '') + (outside ? ' · it is in another week' : ''));
+        } catch (e) {
+            saving = false;
+            draft = { ...draft, error: e.message };
+            render();
+        }
+    }
+
+    async function updateTemplate() {
+        const v = derive();
+        if (!v.updatable || saving) return;
+        saving = true; render();
+        try {
+            const t = await api('PUT', '/templates/' + v.exact.id, { start: draft.start, end: draft.end, breaks: plainBreaks(draft.breaks) });
+            week.templates = week.templates.map((x) => x.id === t.id ? t : x);
+            saving = false;
+            draft = { ...draft, tplId: t.id, error: '' };
+            render({ focus: 'save-shift' });
+            toast('“' + t.title + '” template updated — ' + t.start + '–' + t.end
+                + (t.breaks.length ? ', ' + t.breaks.length + (t.breaks.length === 1 ? ' break' : ' breaks') : ', no breaks'));
+        } catch (e) {
+            saving = false;
+            draft = { ...draft, error: e.message };
+            render();
+        }
+    }
+
+    async function remove() {
+        if (!draft || !draft.id || saving) return;
+        saving = true; render();
+        try {
+            await api('DELETE', '/shifts/' + draft.id);
+            saving = false;
+            close();
+            await load();
+            toast('Shift deleted');
+        } catch (e) {
+            saving = false;
+            draft = { ...draft, error: e.message };
+            render();
+        }
+    }
+
+    // ---------- export ----------
+    const exportBtn = document.getElementById('open-export');
+    if (exportBtn) exportBtn.addEventListener('click', () => { returnFocus = exportBtn; dialog = 'export'; render({ focus: 'export-from' }); });
+
+    function doExport() {
+        const from = document.getElementById('export-from').value;
+        const to = document.getElementById('export-to').value;
+        if (!from || !to || to < from) { toast('Pick a period where the last day is on or after the first'); return; }
+        window.location.href = root.dataset.exportUrl + '?from=' + from + '&to=' + to;
+        close();
+        toast('Downloading schedule_' + from + '_' + to + '.csv');
+    }
+
+    load().catch((e) => { gridEl.innerHTML = '<p class="err">' + ICON_ALERT + esc(e.message) + '</p>'; });
+})();

@@ -28,11 +28,11 @@
 <!--
   The signed-in app frame, as in the schedule mock: top bar, collapsible side menu, and the page beside it.
   Use: <div th:replace="~{fragments/layout :: shell('absences', ~{::main})}"><main class="page">…</main></div>
-  active is one of: home, employees, absences.
+  active is one of: schedule, employees, absences.
 -->
 <div th:fragment="shell(active, content)" class="app">
     <header class="topbar">
-        <a class="brand" th:href="@{/dashboard}" aria-label="Quinyx Free home">
+        <a class="brand" th:href="@{/schedule}" aria-label="Quinyx Free schedule">
             <img th:src="@{/img/quinyx-logo.svg}" alt="Quinyx">
             <span class="pill-free">Free</span>
         </a>
@@ -49,10 +49,10 @@
 
     <div class="app-body">
         <nav aria-label="Main" class="side">
-            <a class="side-link" th:classappend="${active == 'home'} ? 'is-active'" th:attr="aria-current=${active == 'home'} ? 'page'"
-               th:href="@{/dashboard}" title="Home">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"></path></svg>
-                <span class="lbl">Home</span>
+            <a class="side-link" th:classappend="${active == 'schedule'} ? 'is-active'" th:attr="aria-current=${active == 'schedule'} ? 'page'"
+               th:href="@{/schedule}" title="Schedule">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><path d="M16 2v4M8 2v4M3 10h18"></path></svg>
+                <span class="lbl">Schedule</span>
             </a>
             <a sec:authorize="hasAnyRole('MANAGER','ADMIN')" class="side-link" th:classappend="${active == 'employees'} ? 'is-active'"
                th:attr="aria-current=${active == 'employees'} ? 'page'" th:href="@{/users}" title="Employees">

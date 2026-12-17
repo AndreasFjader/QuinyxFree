@@ -60,7 +60,7 @@ public class AuthController {
             return "signup";
         }
         logIn(manager, request, response);
-        return "redirect:/dashboard?welcome";
+        return "redirect:/schedule?welcome";
     }
 
     /** Rejects codes that aren't in the catalogue, and an agreement that doesn't belong to the chosen market. */
