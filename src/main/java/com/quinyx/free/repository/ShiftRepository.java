@@ -15,7 +15,7 @@ public interface ShiftRepository extends JpaRepository<Shift, Long> {
 
     Optional<Shift> findByIdAndOrganizationId(Long id, Long organizationId);
 
-    List<Shift> findByOrganizationIdAndEmployeeIdAndDate(Long organizationId, Long employeeId, LocalDate date);
+    List<Shift> findByOrganizationIdAndEmployeeIdAndDateBetween(Long organizationId, Long employeeId, LocalDate from, LocalDate to);
 
     /** Loaded, not bulk-deleted, so their breaks go with them. */
     List<Shift> findByEmployeeId(Long employeeId);

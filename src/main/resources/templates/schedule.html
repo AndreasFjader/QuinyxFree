@@ -4,7 +4,7 @@
 <body>
 <div th:replace="~{fragments/layout :: shell('schedule', ~{::main})}">
 <main class="page schedule-page" id="schedule"
-      th:attr="data-week=${weekStart},data-csrf-header=${_csrf.headerName},data-csrf-token=${_csrf.token},data-export-url=@{/schedule/export.csv},data-api=@{/api}">
+      th:attr="data-view=${view},data-date=${date},data-from=${from},data-to=${to},data-csrf-header=${_csrf.headerName},data-csrf-token=${_csrf.token},data-export-url=@{/schedule/export.csv},data-api=@{/api}">
     <div th:if="${param.welcome}" class="alert success">Your account is ready. Click an empty slot to add your first shift.</div>
 
     <div class="schedule-head">
@@ -21,14 +21,19 @@
     </div>
 
     <div class="week-nav">
-        <a class="icon-link" th:href="@{/schedule(week=${weekStart.minusWeeks(1)})}" aria-label="Previous week">
+        <a class="icon-link" th:href="@{/schedule(view=${view},date=${prevDate})}" th:aria-label="'Previous ' + ${view}">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>
         </a>
-        <strong id="week-label" th:text="'Week ' + ${#temporals.format(weekStart, 'w')}">Week 51</strong>
-        <a class="icon-link" th:href="@{/schedule(week=${weekStart.plusWeeks(1)})}" aria-label="Next week">
+        <strong id="week-label">&nbsp;</strong>
+        <a class="icon-link" th:href="@{/schedule(view=${view},date=${nextDate})}" th:aria-label="'Next ' + ${view}">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
         </a>
-        <a class="today-link" th:href="@{/schedule}">Today</a>
+        <a class="today-link" th:href="@{/schedule(view=${view})}">Today</a>
+        <nav class="view-switch" aria-label="Schedule view">
+            <a th:each="v : ${ {'day', 'week', 'month'} }" th:href="@{/schedule(view=${v},date=${date})}"
+               th:text="${#strings.capitalize(v)}" th:classappend="${v == view} ? 'is-on'"
+               th:attr="aria-current=${v == view} ? 'page' : null">Week</a>
+        </nav>
         <div class="spacer"></div>
         <span class="muted hint" sec:authorize="hasAnyRole('MANAGER','ADMIN')">Click an empty slot to add a shift</span>
     </div>

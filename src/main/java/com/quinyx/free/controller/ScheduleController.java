@@ -25,12 +25,40 @@ public class ScheduleController {
 
     private final ScheduleService scheduleService;
 
+    /** The schedule page. {@code view} is day, week (default) or month; {@code date} is any day in the period. */
     @GetMapping("/schedule")
     public String page(@AuthenticationPrincipal AppUserPrincipal currentUser,
+                       @RequestParam(required = false) String view,
+                       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+                       // Older links use ?week=<a day in the week>.
                        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate week,
                        Model model) {
+        String v = "day".equals(view) || "month".equals(view) ? view : "week";
+        LocalDate anchor = date != null ? date : week != null ? week : LocalDate.now();
+        LocalDate from, to, prev, next;
+        switch (v) {
+            case "day" -> { from = anchor; to = anchor; prev = anchor.minusDays(1); next = anchor.plusDays(1); }
+            case "month" -> {
+                LocalDate first = anchor.withDayOfMonth(1);
+                from = ScheduleService.mondayOf(first);
+                to = ScheduleService.mondayOf(first.plusMonths(1).minusDays(1)).plusDays(6);
+                prev = anchor.minusMonths(1);
+                next = anchor.plusMonths(1);
+            }
+            default -> {
+                from = ScheduleService.mondayOf(anchor);
+                to = from.plusDays(6);
+                prev = anchor.minusWeeks(1);
+                next = anchor.plusWeeks(1);
+            }
+        }
         model.addAttribute("currentUser", currentUser);
-        model.addAttribute("weekStart", ScheduleService.mondayOf(week == null ? LocalDate.now() : week));
+        model.addAttribute("view", v);
+        model.addAttribute("date", anchor);
+        model.addAttribute("from", from);
+        model.addAttribute("to", to);
+        model.addAttribute("prevDate", prev);
+        model.addAttribute("nextDate", next);
         return "schedule";
     }
 
@@ -51,9 +79,16 @@ public class ScheduleController {
 
     @GetMapping("/api/schedule")
     @ResponseBody
-    public WeekDto week(@AuthenticationPrincipal AppUserPrincipal currentUser,
-                        @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate week) {
-        return scheduleService.week(currentUser, week);
+    public ScheduleDto schedule(@AuthenticationPrincipal AppUserPrincipal currentUser,
+                                @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+                                @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+                                @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate week) {
+        if (from == null || to == null) {
+            if (week == null) throw new IllegalArgumentException("Give from and to");
+            from = ScheduleService.mondayOf(week);
+            to = from.plusDays(6);
+        }
+        return scheduleService.range(currentUser, from, to);
     }
 
     @PostMapping("/api/shifts")

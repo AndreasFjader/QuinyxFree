@@ -32,6 +32,8 @@
             <td><span class="badge" th:text="${u.role.label}"></span></td>
             <td th:text="${#temporals.format(u.createdAt, 'yyyy-MM-dd')}"></td>
             <td class="actions">
+                <a th:if="${u.role.name() != 'MANAGER' or u.id == currentUser.userId}"
+                   th:href="@{/users/{id}/edit(id=${u.id})}" class="link">Edit</a>
                 <form th:if="${u.role.name() != 'MANAGER' and u.id != currentUser.userId}"
                       th:action="@{/users/{id}/delete(id=${u.id})}" method="post" class="inline"
                       onsubmit="return confirm('Remove this user?')">

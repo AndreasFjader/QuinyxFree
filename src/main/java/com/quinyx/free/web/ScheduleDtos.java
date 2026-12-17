@@ -22,7 +22,8 @@ public final class ScheduleDtos {
 
     public record AbsenceDto(Long employeeId, LocalDate date, String type, String label) {}
 
-    public record WeekDto(LocalDate weekStart, LocalDate today, boolean canEdit, List<EmployeeDto> employees,
+    /** Everything the schedule page needs for the days from–to (inclusive). */
+    public record ScheduleDto(LocalDate from, LocalDate to, LocalDate today, boolean canEdit, List<EmployeeDto> employees,
                           List<ShiftDto> shifts, List<AbsenceDto> absences, List<TemplateDto> templates,
                           List<Long> recentTemplateIds) {}
 
@@ -30,5 +31,5 @@ public final class ScheduleDtos {
     public record SaveShiftRequest(Long id, Long employeeId, LocalDate date, String start, String end, String title,
                                    List<BreakDto> breaks) {}
 
-    public record SaveShiftResponse(ShiftDto shift, TemplateDto template, boolean templateCreated, Long replacedShiftId) {}
+    public record SaveShiftResponse(ShiftDto shift, TemplateDto template, boolean templateCreated) {}
 }

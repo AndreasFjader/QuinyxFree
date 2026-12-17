@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments/layout :: head('Edit employee')}"></head>
+<body>
+<div th:replace="~{fragments/layout :: shell('employees', ~{::main})}">
+<main class="page narrow">
+    <div class="card">
+        <h1 th:text="'Edit ' + ${employee.fullName}">Edit employee</h1>
+        <form th:action="@{/users/{id}(id=${employee.id})}" th:object="${form}" method="post" novalidate>
+            <div class="row">
+                <label>First name
+                    <input type="text" th:field="*{firstName}" th:errorclass="invalid" autofocus>
+                    <small class="error" th:errors="*{firstName}"></small>
+                </label>
+                <label>Last name
+                    <input type="text" th:field="*{lastName}" th:errorclass="invalid">
+                    <small class="error" th:errors="*{lastName}"></small>
+                </label>
+            </div>
+            <label>Email
+                <input type="email" th:field="*{email}" th:errorclass="invalid">
+                <small class="error" th:errors="*{email}"></small>
+            </label>
+            <div class="row">
+                <label>Badge number
+                    <input type="text" th:field="*{badgeNumber}" th:errorclass="invalid" placeholder="Assigned automatically">
+                    <small class="error" th:errors="*{badgeNumber}"></small>
+                </label>
+                <label>Date of birth
+                    <input type="date" th:field="*{dateOfBirth}" th:errorclass="invalid">
+                    <small class="error" th:errors="*{dateOfBirth}"></small>
+                </label>
+            </div>
+            <label>Role
+                <select th:if="${canChangeRole}" th:field="*{role}">
+                    <option th:each="r : ${roles}" th:value="${r}" th:text="${r.label}"></option>
+                </select>
+                <input th:unless="${canChangeRole}" type="text" th:value="${employee.role.label}" disabled>
+                <small th:if="${!canChangeRole and employee.role.name() == 'MANAGER'}" class="muted">The manager's role can't be changed.</small>
+                <small th:if="${!canChangeRole and employee.role.name() != 'MANAGER'}" class="muted">You can't change your own role.</small>
+            </label>
+            <label>New password
+                <input type="password" th:field="*{newPassword}" autocomplete="new-password"
+                       th:classappend="${#fields.hasErrors('newPasswordValid')} ? 'invalid'" placeholder="Leave blank to keep the current password">
+                <small class="error" th:errors="*{newPasswordValid}"></small>
+            </label>
+            <div class="row end">
+                <a class="button secondary" th:href="@{/users}">Cancel</a>
+                <button type="submit">Save changes</button>
+            </div>
+        </form>
+    </div>
+</main>
+</div>
+</body>
+</html>

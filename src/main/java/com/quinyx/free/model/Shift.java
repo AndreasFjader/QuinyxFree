@@ -13,7 +13,7 @@ import java.util.List;
 
 /**
  * One shift for one employee on one day. An end time at or before the start time means the shift ends the next day.
- * An employee has at most one shift per day in Quinyx Free.
+ * An employee can have several shifts a day, as long as they don't overlap (checked in ScheduleService).
  */
 @Entity
 @Table(name = "shifts", indexes = {

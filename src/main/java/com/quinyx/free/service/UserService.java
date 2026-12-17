@@ -9,6 +9,7 @@ import com.quinyx.free.repository.AppUserRepository;
 import com.quinyx.free.repository.OrganizationRepository;
 import com.quinyx.free.repository.ShiftRepository;
 import com.quinyx.free.security.AppUserPrincipal;
+import com.quinyx.free.web.EditUserForm;
 import com.quinyx.free.web.NewUserForm;
 import com.quinyx.free.web.SignupForm;
 import lombok.RequiredArgsConstructor;
@@ -74,6 +75,58 @@ public class UserService {
                         .thenComparing(AppUser::getLastName, String.CASE_INSENSITIVE_ORDER)
                         .thenComparing(AppUser::getFirstName, String.CASE_INSENSITIVE_ORDER))
                 .toList();
+    }
+
+    /**
+     * Finds a user in the current user's organization that the current user may edit.
+     * Only the manager may edit the manager's account.
+     */
+    @Transactional(readOnly = true)
+    public AppUser getEditableUser(AppUserPrincipal currentUser, Long userId) {
+        AppUser user = userRepository.findByIdAndOrganizationId(userId, currentUser.organizationId())
+                .orElseThrow(() -> new AccessDeniedException("User not found in your organization"));
+        if (user.getRole() == Role.MANAGER && !user.getId().equals(currentUser.userId())) {
+            throw new AccessDeniedException("Only the manager can edit the manager's account");
+        }
+        return user;
+    }
+
+    /** Whether the role of this user can be changed by the current user. */
+    public static boolean canChangeRole(AppUserPrincipal currentUser, AppUser user) {
+        return user.getRole() != Role.MANAGER && !user.getId().equals(currentUser.userId());
+    }
+
+    /**
+     * Updates an employee's details. The manager always stays manager, and nobody can change their own role.
+     */
+    @Transactional
+    public AppUser updateUser(AppUserPrincipal currentUser, Long userId, EditUserForm form) {
+        AppUser user = getEditableUser(currentUser, userId);
+
+        if (canChangeRole(currentUser, user) && form.getRole() != null && form.getRole() != user.getRole()) {
+            if (!ASSIGNABLE_ROLES.contains(form.getRole())) {
+                throw new AccessDeniedException("Role " + form.getRole() + " cannot be assigned");
+            }
+            user.setRole(form.getRole());
+        }
+
+        String email = normalizeEmail(form.getEmail());
+        if (!email.equalsIgnoreCase(user.getEmail())) {
+            ensureEmailFree(email);
+            user.setEmail(email);
+        }
+        user.setFirstName(form.getFirstName().trim());
+        user.setLastName(form.getLastName().trim());
+        if (form.getBadgeNumber() != null && !form.getBadgeNumber().isBlank()) {
+            user.setBadgeNumber(form.getBadgeNumber().trim());
+        } else if (user.getBadgeNumber() == null) {
+            user.setBadgeNumber(nextBadgeNumber());
+        }
+        user.setDateOfBirth(form.getDateOfBirth());
+        if (form.getNewPassword() != null && !form.getNewPassword().isEmpty()) {
+            user.setPasswordHash(passwordEncoder.encode(form.getNewPassword()));
+        }
+        return user;
     }
 
     /** Removes a user from the current user's organization. Managers and yourself cannot be removed. */

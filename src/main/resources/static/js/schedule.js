@@ -1,4 +1,4 @@
-// Schedule page: the weekly grid and the shift dialog, ported from the schedule mock.
+// Schedule page: the day, week and month views and the shift dialog, ported from the schedule mock.
 // The server owns the data (/api/schedule, /api/shifts); this file renders it and edits one draft shift at a time.
 (function () {
     'use strict';
@@ -9,12 +9,15 @@
     const gridEl = document.getElementById('grid');
     const dlgRoot = document.getElementById('dlg-root');
     const toastEl = document.getElementById('toast');
+    const VIEW = root.dataset.view;      // 'day' | 'week' | 'month'
+    const ANCHOR = root.dataset.date;    // the day the view was opened on
+    const BASE = root.dataset.api.replace(/\/api$/, '');
 
     const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const LONG_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-    let week = null;      // WeekDto from the server
+    let week = null;      // ScheduleDto from the server: the days from–to of the current view
     let draft = null;     // the shift being created or edited
     let drag = null;      // an ongoing timeline drag
     let dialog = null;    // 'shift' | 'export' | null
@@ -30,7 +33,10 @@
     const parseDate = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
     const isoDate = (dt) => dt.toISOString().slice(0, 10);
     const addDays = (iso, n) => { const d = parseDate(iso); d.setUTCDate(d.getUTCDate() + n); return isoDate(d); };
-    const dayIndex = (iso) => Math.round((parseDate(iso) - parseDate(week.weekStart)) / 86400000);
+    const inView = (iso) => iso >= week.from && iso <= week.to;
+    const dayLink = (iso) => BASE + '/schedule?view=day&date=' + iso;
+    const paidHours = (sh) => hrs(sh.start, sh.end) - breakMins(sh) / 60;
+    const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
     const longDate = (iso) => { const d = parseDate(iso); return LONG_DAYS[(d.getUTCDay() + 6) % 7] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; };
     const isoWeek = (iso) => {
         const d = parseDate(iso); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day + 3);
@@ -39,7 +45,9 @@
     };
     const emp = (id) => week.employees.find((e) => e.id === id);
     const tpl = (id) => week.templates.find((t) => t.id === id);
-    const shiftOn = (empId, date) => week.shifts.find((s) => s.employeeId === empId && s.date === date);
+    // An employee's shifts on a day, earliest start first.
+    const byStart = (a, b) => mins(a.start) - mins(b.start) || mins(a.end) - mins(b.end);
+    const shiftsOn = (empId, date) => week.shifts.filter((s) => s.employeeId === empId && s.date === date).sort(byStart);
     const absencesOn = (empId, date) => week.absences.filter((a) => a.employeeId === empId && a.date === date);
 
     async function api(method, path, body) {
@@ -63,12 +71,123 @@
 
     // ---------- the grid ----------
     async function load() {
-        week = await api('GET', '/schedule?week=' + root.dataset.week);
-        renderGrid();
+        week = await api('GET', '/schedule?from=' + root.dataset.from + '&to=' + root.dataset.to);
+        if (VIEW === 'day') renderDay();
+        else if (VIEW === 'month') renderMonth();
+        else renderWeek();
     }
 
-    function renderGrid() {
-        const days = [0, 1, 2, 3, 4, 5, 6].map((i) => addDays(week.weekStart, i));
+    function setHeading(label, sub) {
+        document.getElementById('week-label').textContent = label;
+        document.getElementById('week-sub').textContent = sub;
+    }
+
+    const addEmployeeFoot = () => week.canEdit
+        ? '<div class="g-foot"><a class="add-emp" href="' + BASE + '/users/new"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add employee</a></div>'
+        : '';
+
+    const empCell = (e, hours, extra) => '<div class="g-emp"><div class="avatar t-' + e.tint + '">' + esc(e.initials) + '</div><div>'
+        + '<div class="g-name">' + esc(e.name) + '</div><div class="g-meta">' + esc(e.role) + ' · ' + Math.round(hours) + ' h</div>'
+        + (extra || '') + '</div></div>';
+
+    const absChip = (a, who) => '<span class="abs-chip type-' + a.type.toLowerCase() + '"' + (who ? ' title="' + esc(who + ' · ' + a.label) + '"' : '') + '>'
+        + (who ? esc(who.split(' ')[0]) + ' · ' : '') + esc(a.label) + '</span>';
+
+    // ---------- day view: one timeline row per employee ----------
+    function renderDay() {
+        const day = week.from;
+        const shifts = week.shifts.filter((s) => s.date === day);
+        // The axis covers 07–19 and stretches to fit the day's shifts; overnight shifts stop at midnight.
+        let lo = 7 * 60, hi = 19 * 60;
+        shifts.forEach((s) => { const g = tlBase({ start: s.start, end: s.end, breaks: [] }); lo = Math.min(lo, g.s); hi = Math.max(hi, Math.min(g.e, 1440)); });
+        lo = Math.floor(lo / 60) * 60; hi = Math.min(1440, Math.ceil(hi / 60) * 60);
+        const pct = (m) => (Math.min(Math.max(m, lo), hi) - lo) / (hi - lo) * 100;
+        let lines = '', labels = '';
+        for (let h = lo; h <= hi; h += 60) {
+            lines += '<span class="d-line" style="left:' + pct(h) + '%"></span>';
+            if (h < hi) labels += '<span class="d-tick" style="left:' + pct(h) + '%">' + String(h / 60).padStart(2, '0') + ':00</span>';
+        }
+        const today = day === week.today;
+        const head = '<div class="g-row d-row-grid g-head"><div class="g-emp g-emp-head">Employee</div><div class="d-axis' + (today ? ' today' : '') + '">' + labels + '</div></div>';
+
+        let total = 0;
+        const LANE = 48;  // px per shift lane: a 40px bar and an 8px gap
+        const rows = week.employees.map((e) => {
+            const list = shiftsOn(e.id, day);
+            const abs = absencesOn(e.id, day);
+            let track = lines;
+            let h = 0;
+            // Behind the bars: click any free space in the row to add a shift.
+            if (week.canEdit) {
+                track += '<button type="button" class="add d-add' + (list.length ? ' is-behind' : '') + '" data-action="add" data-emp="' + e.id + '" data-date="' + day + '" aria-haspopup="dialog" aria-label="Add shift for ' + esc(e.name) + ' on ' + longDate(day) + '">+</button>';
+            }
+            list.forEach((sh, lane) => {
+                h += paidHours(sh);
+                const g = tlBase({ start: sh.start, end: sh.end, breaks: sh.breaks.map((b, j) => ({ id: j, start: b.start, end: b.end })) });
+                const end = Math.min(g.e, hi);
+                const bm = breakMins(sh);
+                const label = 'Shift for ' + e.name + ', ' + sh.start + '–' + sh.end + ', ' + sh.title;
+                const brks = g.breaks.filter((b) => b.e > b.s && b.s < end).map((b) => '<span class="d-brk" style="left:' + ((b.s - g.s) / (end - g.s) * 100) + '%;width:'
+                    + ((Math.min(b.e, end) - b.s) / (end - g.s) * 100) + '%" title="Break ' + toT(b.s) + '–' + toT(b.e) + '"></span>').join('');
+                const body = brks + '<span class="d-text"><span class="s-time">' + sh.start + '–' + sh.end + (g.e > 1440 ? ' (next day)' : '') + '</span>'
+                    + '<span class="s-title">' + esc(sh.title) + '</span>' + (bm ? '<span class="s-break">' + bm + ' min break</span>' : '') + '</span>';
+                const style = ' style="top:' + (8 + lane * LANE) + 'px;left:' + pct(g.s) + '%;width:' + (pct(end) - pct(g.s)) + '%" title="' + esc(sh.start + '–' + sh.end + ' ' + sh.title + (bm ? ', ' + bm + ' min break' : '')) + '"';
+                track += week.canEdit
+                    ? '<button type="button" class="shift d-shift t-' + esc(sh.tint) + '"' + style + ' data-action="edit" data-id="' + sh.id + '" aria-haspopup="dialog" aria-label="Edit ' + esc(label) + '">' + body + '</button>'
+                    : '<div class="shift d-shift is-static t-' + esc(sh.tint) + '"' + style + ' aria-label="' + esc(label) + '">' + body + '</div>';
+            });
+            total += h;
+            const away = abs.length ? '<div class="d-abs">' + abs.map((a) => absChip(a)).join('') + '</div>' : '';
+            const height = Math.max(64, 8 + list.length * LANE);
+            return '<div class="g-row d-row-grid">' + empCell(e, h, away) + '<div class="d-track' + (today ? ' today' : '') + '" style="min-height:' + height + 'px">' + track + '</div></div>';
+        }).join('');
+
+        gridEl.innerHTML = '<div class="grid-inner">' + head + rows + addEmployeeFoot() + '</div>';
+        const working = week.employees.filter((e) => shiftsOn(e.id, day).length).length;
+        setHeading(longDate(day), longDate(day) + ' ' + parseDate(day).getUTCFullYear() + ' · Week ' + isoWeek(day) + ' · '
+            + working + ' of ' + plural(week.employees.length, 'employee', 'employees') + ' working · ' + Math.round(total) + ' h scheduled');
+    }
+
+    // ---------- month view: a calendar with each day's shifts ----------
+    const MONTH_ITEMS = 4;  // shown per day before "+N more"
+    function renderMonth() {
+        const anchor = parseDate(ANCHOR);
+        const month = anchor.getUTCMonth(), year = anchor.getUTCFullYear();
+        const days = [];
+        for (let d = week.from; d <= week.to; d = addDays(d, 1)) days.push(d);
+        const firstEmp = week.employees[0];
+
+        const head = '<div class="m-row m-head">' + DAY_NAMES.map((n) => '<div class="g-dayname">' + n + '</div>').join('') + '</div>';
+        let cells = '';
+        days.forEach((d) => {
+            const dt = parseDate(d);
+            const inMonth = dt.getUTCMonth() === month;
+            const items = week.absences.filter((a) => a.date === d).map((a) => absChip(a, (emp(a.employeeId) || {}).name))
+                .concat(week.shifts.filter((s) => s.date === d).sort(byStart).map((s) => {
+                    const who = (emp(s.employeeId) || { name: '' }).name;
+                    const label = who + ', ' + s.start + '–' + s.end + ', ' + s.title;
+                    const body = '<span class="m-time">' + s.start + '</span> ' + esc(who.split(' ')[0]);
+                    return week.canEdit
+                        ? '<button type="button" class="m-shift t-' + esc(s.tint) + '" data-action="edit" data-id="' + s.id + '" aria-haspopup="dialog" aria-label="Edit shift for ' + esc(label) + '" title="' + esc(label) + '">' + body + '</button>'
+                        : '<div class="m-shift t-' + esc(s.tint) + '" title="' + esc(label) + '">' + body + '</div>';
+                }));
+            const more = items.length > MONTH_ITEMS ? '<a class="m-more" href="' + dayLink(d) + '">+' + (items.length - MONTH_ITEMS) + ' more</a>' : '';
+            const add = week.canEdit && firstEmp ? '<button type="button" class="m-add" data-action="add" data-emp="' + firstEmp.id + '" data-date="' + d + '" aria-haspopup="dialog" aria-label="Add shift on ' + longDate(d) + '">+</button>' : '';
+            cells += '<div class="m-cell' + (inMonth ? '' : ' is-out') + (d === week.today ? ' today' : '') + '">'
+                + '<div class="m-top"><a class="m-num' + (d === week.today ? ' is-today' : '') + '" href="' + dayLink(d) + '" aria-label="Open ' + longDate(d) + ' in the day view">' + dt.getUTCDate() + '</a>' + add + '</div>'
+                + items.slice(0, MONTH_ITEMS).join('') + more + '</div>';
+        });
+        gridEl.innerHTML = '<div class="grid-inner m-inner">' + head + '<div class="m-grid">' + cells + '</div></div>';
+
+        const inMonth = week.shifts.filter((s) => parseDate(s.date).getUTCMonth() === month);
+        const hours = inMonth.reduce((a, s) => a + paidHours(s), 0);
+        setHeading(MONTHS[month] + ' ' + year, MONTHS[month] + ' ' + year + ' · ' + plural(inMonth.length, 'shift', 'shifts') + ' · '
+            + Math.round(hours) + ' h scheduled · ' + plural(week.employees.length, 'employee', 'employees'));
+    }
+
+    // ---------- week view: employees × days ----------
+    function renderWeek() {
+        const days = [0, 1, 2, 3, 4, 5, 6].map((i) => addDays(week.from, i));
         let total = 0;
         const head = '<div class="g-row g-head"><div class="g-emp g-emp-head">Employee</div>' + days.map((d, i) => {
             const today = d === week.today;
@@ -79,10 +198,10 @@
         const rows = week.employees.map((e) => {
             let h = 0;
             const cells = days.map((d, i) => {
-                const sh = shiftOn(e.id, d);
+                const list = shiftsOn(e.id, d);
                 const abs = absencesOn(e.id, d);
                 let inner = abs.map((a) => '<span class="abs-chip type-' + a.type.toLowerCase() + '">' + esc(a.label) + '</span>').join('');
-                if (sh) {
+                list.forEach((sh) => {
                     const bm = breakMins(sh);
                     h += hrs(sh.start, sh.end) - bm / 60;
                     const label = 'Shift for ' + e.name + ', ' + LONG_DAYS[i] + ' ' + sh.start + '–' + sh.end + ', ' + sh.title;
@@ -91,29 +210,25 @@
                     inner += week.canEdit
                         ? '<button type="button" class="shift t-' + esc(sh.tint) + '" data-action="edit" data-id="' + sh.id + '" aria-haspopup="dialog" aria-label="Edit ' + esc(label) + '">' + body + '</button>'
                         : '<div class="shift is-static t-' + esc(sh.tint) + '" aria-label="' + esc(label) + '">' + body + '</div>';
-                } else if (week.canEdit) {
-                    inner += '<button type="button" class="add" data-action="add" data-emp="' + e.id + '" data-date="' + d + '" aria-haspopup="dialog" aria-label="Add shift for ' + esc(e.name) + ' on ' + DAY_NAMES[i] + ' ' + parseDate(d).getUTCDate() + '">+</button>';
+                });
+                if (week.canEdit) {
+                    // A big "+" in an empty cell; a slim one under the shifts otherwise.
+                    inner += '<button type="button" class="add' + (list.length ? ' add-more' : '') + '" data-action="add" data-emp="' + e.id + '" data-date="' + d + '" aria-haspopup="dialog" aria-label="Add shift for ' + esc(e.name) + ' on ' + DAY_NAMES[i] + ' ' + parseDate(d).getUTCDate() + '">+</button>';
                 }
-                return '<div class="cell' + (d === week.today ? ' today' : '') + '">' + inner + '</div>';
+                return '<div class="cell' + (list.length > 1 ? ' is-stacked' : '') + (d === week.today ? ' today' : '') + '">' + inner + '</div>';
             }).join('');
             total += h;
-            return '<div class="g-row"><div class="g-emp"><div class="avatar t-' + e.tint + '">' + esc(e.initials) + '</div><div>'
-                + '<div class="g-name">' + esc(e.name) + '</div><div class="g-meta">' + esc(e.role) + ' · ' + Math.round(h) + ' h</div></div></div>'
-                + cells + '</div>';
+            return '<div class="g-row">' + empCell(e, h) + cells + '</div>';
         }).join('');
 
-        const foot = week.canEdit
-            ? '<div class="g-foot"><a class="add-emp" href="' + root.dataset.api.replace(/\/api$/, '') + '/users/new"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add employee</a></div>'
-            : '';
-        gridEl.innerHTML = '<div class="grid-inner">' + head + rows + foot + '</div>';
+        gridEl.innerHTML = '<div class="grid-inner">' + head + rows + addEmployeeFoot() + '</div>';
 
         const first = parseDate(days[0]), last = parseDate(days[6]);
         const span = first.getUTCMonth() === last.getUTCMonth()
             ? first.getUTCDate() + '–' + last.getUTCDate() + ' ' + MONTHS[last.getUTCMonth()] + ' ' + last.getUTCFullYear()
             : first.getUTCDate() + ' ' + MONTHS[first.getUTCMonth()] + ' – ' + last.getUTCDate() + ' ' + MONTHS[last.getUTCMonth()] + ' ' + last.getUTCFullYear();
-        document.getElementById('week-label').textContent = 'Week ' + isoWeek(week.weekStart);
-        document.getElementById('week-sub').textContent = 'Week ' + isoWeek(week.weekStart) + ' · ' + span + ' · '
-            + week.employees.length + (week.employees.length === 1 ? ' employee' : ' employees') + ' · ' + Math.round(total) + ' h scheduled';
+        setHeading('Week ' + isoWeek(week.from), 'Week ' + isoWeek(week.from) + ' · ' + span + ' · '
+            + plural(week.employees.length, 'employee', 'employees') + ' · ' + Math.round(total) + ' h scheduled');
     }
 
     gridEl.addEventListener('click', (ev) => {
@@ -217,13 +332,24 @@
             if (err) breakErr = true; else breakTotal += sp[1] - sp[0];
             return { b, err, len: !err && sp ? (sp[1] - sp[0]) + ' min' : '' };
         });
-        const clash = week.shifts.find((s) => s.employeeId === d.empId && s.date === d.date && s.id !== d.id);
+        // The person's other shifts from the day before to the day after, as minutes from midnight on the draft's date,
+        // so an overnight shift that runs into this one counts as an overlap (the server checks the same).
+        const span = (sh) => {
+            const off = Math.round((parseDate(sh.date) - parseDate(d.date)) / 86400000) * 1440;
+            const s = off + mins(sh.start);
+            return [s, s + hrs(sh.start, sh.end) * 60];
+        };
+        const others = d.date ? week.shifts.filter((s) => s.employeeId === d.empId && s.id !== d.id
+            && Math.abs(parseDate(s.date) - parseDate(d.date)) <= 86400000) : [];
+        const me = d.date && d.start && d.end && d.start !== d.end ? span({ date: d.date, start: d.start, end: d.end }) : null;
+        const overlap = me ? others.sort(byStart).find((o) => { const r = span(o); return me[0] < r[1] && r[0] < me[1]; }) : null;
+        const sameDay = others.filter((o) => o.date === d.date && o !== overlap).sort(byStart);
         const away = absencesOn(d.empId, d.date);
         const recent = week.recentTemplateIds.map(tpl).filter(Boolean).slice(0, 4);
         const updatable = !!exact && !!d.start && !!d.end && d.start !== d.end && !breakErr
             && sig(exact.start, exact.end, exact.breaks || []) !== sig(d.start, d.end, d.breaks);
-        return { q, exact, found, canCreate, breakRows, breakErr, breakTotal, clash, away, recent, updatable,
-            canSave: !!q && !!d.start && !!d.end && d.start !== d.end && !breakErr && !!d.date };
+        return { q, exact, found, canCreate, breakRows, breakErr, breakTotal, overlap, sameDay, away, recent, updatable,
+            canSave: !!q && !!d.start && !!d.end && d.start !== d.end && !breakErr && !!d.date && !overlap };
     }
 
     function paidText(d, v) {
@@ -312,7 +438,9 @@
             + (v.canCreate ? '<button type="button" class="opt opt-new" role="option" aria-selected="false" data-do="create" tabindex="-1">' + ICON_PLUS + 'Save “' + esc(v.q) + '” as a new shift</button>' : '')
             + '</div>' : '';
 
-        const warn = (v.clash ? '<div class="warn" role="status">' + esc(who.name) + ' already has ' + esc(v.clash.title) + ' ' + v.clash.start + '–' + v.clash.end + ' on this day. Saving replaces it.</div>' : '')
+        const warn = (v.overlap ? '<div class="err" role="alert">' + ICON_ALERT + esc(who.name) + ' already works ' + esc(v.overlap.title) + ' ' + v.overlap.start + '–' + v.overlap.end
+                + (v.overlap.date === d.date ? '' : ' on ' + longDate(v.overlap.date)) + ' at that time. Shifts for the same person can\'t overlap.</div>' : '')
+            + (v.sameDay.length ? '<div class="muted small">' + esc(who.name.split(' ')[0]) + ' also works ' + v.sameDay.map((o) => esc(o.title) + ' ' + o.start + '–' + o.end).join(', ') + ' this day.</div>' : '')
             + v.away.map((a) => '<div class="warn" role="status">' + esc(who.name) + ' is away this day (' + esc(a.label.toLowerCase()) + ').</div>').join('');
 
         const paid = paidText(d, v);
@@ -428,7 +556,13 @@
     }
 
     function exportDialogHtml() {
-        const from = week.weekStart, to = addDays(week.weekStart, 6);
+        // Defaults to the period on screen; in the month view, the month itself rather than the padding days.
+        let from = week.from, to = week.to;
+        if (VIEW === 'month') {
+            const a = parseDate(ANCHOR);
+            from = isoDate(new Date(Date.UTC(a.getUTCFullYear(), a.getUTCMonth(), 1)));
+            to = isoDate(new Date(Date.UTC(a.getUTCFullYear(), a.getUTCMonth() + 1, 0)));
+        }
         return '<div class="overlay" data-do="backdrop"><div class="dlg dlg-small" role="dialog" aria-modal="true" aria-labelledby="export-title">'
             + '<h2 id="export-title">Export schedule</h2>'
             + '<p class="muted">Pick the period. You get a CSV file with one row per shift: date, employee, shift, times, breaks and paid hours.</p>'
@@ -611,9 +745,9 @@
             saving = false;
             close();
             await load();
-            const outside = dayIndex(date) < 0 || dayIndex(date) > 6;
+            const outside = !inView(date);
             toast((wasEdit ? 'Shift updated' : 'Shift added') + (res.templateCreated ? ' · “' + res.template.title + '” saved as a template' : '')
-                + (res.replacedShiftId ? ' · replaced the earlier shift' : '') + (outside ? ' · it is in another week' : ''));
+                + (outside ? ' · it is on ' + longDate(date) + ', outside this view' : ''));
         } catch (e) {
             saving = false;
             draft = { ...draft, error: e.message };

@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
 
@@ -32,10 +33,16 @@ public class ScheduleService {
         return day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
     }
 
+    /** The longest period the schedule page loads at once: a month view shows up to six weeks. */
+    public static final int MAX_RANGE_DAYS = 42;
+
+    /** Loads shifts, approved absences and templates for the days from–to (inclusive). */
     @Transactional(readOnly = true)
-    public WeekDto week(AppUserPrincipal currentUser, LocalDate anyDay) {
-        LocalDate monday = mondayOf(anyDay);
-        LocalDate sunday = monday.plusDays(6);
+    public ScheduleDto range(AppUserPrincipal currentUser, LocalDate from, LocalDate to) {
+        if (to.isBefore(from)) throw new IllegalArgumentException("The last day can't be before the first day");
+        if (from.plusDays(MAX_RANGE_DAYS).isBefore(to.plusDays(1))) {
+            throw new IllegalArgumentException("Load at most " + MAX_RANGE_DAYS + " days at a time");
+        }
         Long org = currentUser.organizationId();
 
         List<AppUser> users = userService.listUsers(currentUser);
@@ -46,13 +53,13 @@ public class ScheduleService {
                     ShiftTemplate.TINTS[i % ShiftTemplate.TINTS.length]));
         }
 
-        List<ShiftDto> shifts = shiftRepository.findByOrganizationIdAndDateBetweenOrderByDateAscStartAsc(org, monday, sunday)
+        List<ShiftDto> shifts = shiftRepository.findByOrganizationIdAndDateBetweenOrderByDateAscStartAsc(org, from, to)
                 .stream().map(ScheduleService::toDto).toList();
 
         List<AbsenceDto> absences = new ArrayList<>();
         for (Absence a : absenceRepository.findByOrganizationIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
-                org, AbsenceStatus.APPROVED, sunday, monday)) {
-            for (LocalDate d = max(a.getStartDate(), monday); !d.isAfter(min(a.getEndDate(), sunday)); d = d.plusDays(1)) {
+                org, AbsenceStatus.APPROVED, to, from)) {
+            for (LocalDate d = max(a.getStartDate(), from); !d.isAfter(min(a.getEndDate(), to)); d = d.plusDays(1)) {
                 absences.add(new AbsenceDto(a.getEmployee().getId(), d, a.getType().name(), a.getType().getLabel()));
             }
         }
@@ -63,12 +70,12 @@ public class ScheduleService {
                 .sorted(Comparator.comparing(ShiftTemplate::getLastUsedAt).reversed())
                 .map(ShiftTemplate::getId).limit(4).toList();
 
-        return new WeekDto(monday, LocalDate.now(), currentUser.role() != Role.USER, employees, shifts, absences,
+        return new ScheduleDto(from, to, LocalDate.now(), currentUser.role() != Role.USER, employees, shifts, absences,
                 templates.stream().map(ScheduleService::toDto).toList(), recent);
     }
 
     /**
-     * Creates or updates a shift. If the employee already has another shift that day, it is replaced (the dialog warns first).
+     * Creates or updates a shift. An employee can have several shifts a day, but not two at the same time.
      * A title that matches no template, ignoring case, is saved as a new template with this shift's times.
      */
     @Transactional
@@ -91,14 +98,22 @@ public class ScheduleService {
                 : shiftRepository.findByIdAndOrganizationId(req.id(), org)
                         .orElseThrow(() -> new AccessDeniedException("Shift not found in your organisation"));
 
-        Long replaced = null;
-        for (Shift other : shiftRepository.findByOrganizationIdAndEmployeeIdAndDate(org, employee.getId(), req.date())) {
-            if (!other.getId().equals(shift.getId())) {
-                replaced = other.getId();
-                shiftRepository.delete(other);
+        // Minutes from midnight on the shift's date; overnight shifts run past 1440. The days either side are checked
+        // too, so a night shift can't overlap the next morning's.
+        long s = start.toSecondOfDay() / 60, e = end.toSecondOfDay() / 60 + (end.isAfter(start) ? 0 : 1440);
+        for (Shift other : shiftRepository.findByOrganizationIdAndEmployeeIdAndDateBetween(
+                org, employee.getId(), req.date().minusDays(1), req.date().plusDays(1))) {
+            if (other.getId().equals(shift.getId())) continue;
+            long offset = ChronoUnit.DAYS.between(req.date(), other.getDate()) * 1440;
+            long os = offset + other.getStart().toSecondOfDay() / 60;
+            long oe = offset + other.getEnd().toSecondOfDay() / 60 + (other.getEnd().isAfter(other.getStart()) ? 0 : 1440);
+            if (s < oe && os < e) {
+                throw new IllegalArgumentException(employee.getFullName() + " already works " + other.getTitle() + " "
+                        + other.getStart().format(HM) + "–" + other.getEnd().format(HM)
+                        + (other.getDate().equals(req.date()) ? "" : " on " + other.getDate())
+                        + ". Shifts for the same person can't overlap.");
             }
         }
-        shiftRepository.flush();
 
         boolean created = false;
         ShiftTemplate template = templateRepository.findFirstByOrganizationIdAndTitleIgnoreCase(org, title).orElse(null);
@@ -125,7 +140,7 @@ public class ScheduleService {
         shift.getBreaks().clear();
         shift.getBreaks().addAll(breaks);
         shift = shiftRepository.save(shift);
-        return new SaveShiftResponse(toDto(shift), toDto(template), created, replaced);
+        return new SaveShiftResponse(toDto(shift), toDto(template), created);
     }
 
     /** Saves new times and breaks to a template, from the dialog's "Update template" button. Shifts already planned keep theirs. */
