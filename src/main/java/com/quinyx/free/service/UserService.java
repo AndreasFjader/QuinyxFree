@@ -1,5 +1,6 @@
 package com.quinyx.free.service;
 
+import com.quinyx.free.catalog.SignupCatalog;
 import com.quinyx.free.model.AppUser;
 import com.quinyx.free.model.Organization;
 import com.quinyx.free.model.Role;
@@ -35,7 +36,14 @@ public class UserService {
         String email = normalizeEmail(form.getEmail());
         ensureEmailFree(email);
 
-        Organization organization = organizationRepository.save(new Organization(form.getOrganizationName().trim()));
+        Organization organization = new Organization(form.getOrganizationName().trim());
+        organization.setMarketCode(form.getMarket());
+        if (SignupCatalog.OTHER_MARKET.equals(form.getMarket())) {
+            organization.setMarketOther(form.getMarketOther().trim());
+        }
+        organization.setIndustry(form.getIndustry());
+        organization.setCollectiveAgreement(form.getCollectiveAgreement());
+        organization = organizationRepository.save(organization);
         return userRepository.save(newUser(form.getFirstName(), form.getLastName(), email, form.getPassword(),
                 Role.MANAGER, organization));
     }

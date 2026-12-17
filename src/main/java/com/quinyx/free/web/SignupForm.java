@@ -4,12 +4,13 @@ import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import com.quinyx.free.catalog.SignupCatalog;
 import lombok.Data;
 
 @Data
 public class SignupForm {
 
-    @NotBlank(message = "Organization name is required")
+    @NotBlank(message = "Organisation name is required")
     @Size(max = 120)
     private String organizationName;
 
@@ -31,6 +32,23 @@ public class SignupForm {
     private String password;
 
     private String confirmPassword;
+
+    @NotBlank(message = "Choose the market you're active in")
+    private String market;
+
+    @Size(max = 80)
+    private String marketOther;
+
+    @NotBlank(message = "Choose your industry")
+    private String industry;
+
+    @NotBlank(message = "Choose a collective agreement, or say none applies")
+    private String collectiveAgreement;
+
+    @AssertTrue(message = "Type the market you're active in")
+    public boolean isMarketOtherFilled() {
+        return !SignupCatalog.OTHER_MARKET.equals(market) || (marketOther != null && !marketOther.isBlank());
+    }
 
     @AssertTrue(message = "Passwords do not match")
     public boolean isPasswordConfirmed() {

@@ -1,5 +1,6 @@
 package com.quinyx.free.controller;
 
+import com.quinyx.free.catalog.SignupCatalog;
 import com.quinyx.free.model.AppUser;
 import com.quinyx.free.security.AppUserPrincipal;
 import com.quinyx.free.service.EmailAlreadyUsedException;
@@ -25,12 +26,18 @@ import org.springframework.web.bind.annotation.PostMapping;
 public class AuthController {
 
     private final UserService userService;
+    private final SignupCatalog catalog;
     private final SecurityContextRepository securityContextRepository;
     private final SecurityContextHolderStrategy contextHolder = SecurityContextHolder.getContextHolderStrategy();
 
     @GetMapping("/login")
     public String login() {
         return "login";
+    }
+
+    @ModelAttribute("catalog")
+    public SignupCatalog catalog() {
+        return catalog;
     }
 
     @GetMapping("/signup")
@@ -41,6 +48,7 @@ public class AuthController {
     @PostMapping("/signup")
     public String signup(@Valid @ModelAttribute("form") SignupForm form, BindingResult result,
                          HttpServletRequest request, HttpServletResponse response) {
+        checkChoices(form, result);
         if (result.hasErrors()) {
             return "signup";
         }
@@ -53,6 +61,20 @@ public class AuthController {
         }
         logIn(manager, request, response);
         return "redirect:/dashboard?welcome";
+    }
+
+    /** Rejects codes that aren't in the catalogue, and an agreement that doesn't belong to the chosen market. */
+    private void checkChoices(SignupForm form, BindingResult result) {
+        if (form.getMarket() != null && !form.getMarket().isBlank() && !catalog.isKnownMarket(form.getMarket())) {
+            result.rejectValue("market", "market.unknown", "Choose a market from the list");
+        }
+        if (form.getIndustry() != null && !form.getIndustry().isBlank() && !catalog.isKnownIndustry(form.getIndustry())) {
+            result.rejectValue("industry", "industry.unknown", "Choose an industry from the list");
+        }
+        if (form.getCollectiveAgreement() != null && !form.getCollectiveAgreement().isBlank()
+                && !catalog.isAgreementValidFor(form.getMarket(), form.getCollectiveAgreement())) {
+            result.rejectValue("collectiveAgreement", "agreement.market", "That agreement doesn't apply in the chosen market");
+        }
     }
 
     /** Signs the new manager straight in, so they don't have to log in after signing up. */

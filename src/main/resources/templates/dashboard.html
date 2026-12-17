@@ -4,7 +4,7 @@
 <body>
 <header th:replace="~{fragments/layout :: nav}"></header>
 <main class="container">
-    <div th:if="${param.welcome}" class="alert success">Your organization is ready. Welcome aboard!</div>
+    <div th:if="${param.welcome}" class="alert success">Your account is ready. Welcome aboard!</div>
     <h1 th:text="${currentUser.organizationName}">Organization</h1>
     <p class="muted">Signed in as <strong th:text="${currentUser.fullName}"></strong>
         (<span th:text="${currentUser.role.label}"></span>).</p>

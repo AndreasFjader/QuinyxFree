@@ -1,46 +1,115 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
-<head th:replace="~{fragments/layout :: head('Sign up')}"></head>
+<head th:replace="~{fragments/layout :: head('Create your account')}"></head>
 <body>
 <header th:replace="~{fragments/layout :: nav}"></header>
 <main class="container narrow">
     <div class="card">
-        <h1>Create your organization</h1>
-        <p class="muted">You'll be the organization's manager.</p>
+        <h1>Create your account</h1>
+        <p class="muted">Free forever. Your schedule is ready as soon as you're done.</p>
         <form th:action="@{/signup}" th:object="${form}" method="post" novalidate>
-            <div th:if="${#fields.hasGlobalErrors()}" class="alert error">
-                <p th:each="err : ${#fields.globalErrors()}" th:text="${err}"></p>
-            </div>
-            <label>Organization name
-                <input type="text" th:field="*{organizationName}" th:errorclass="invalid" autofocus>
-                <small class="error" th:errors="*{organizationName}"></small>
-            </label>
             <div class="row">
                 <label>First name
-                    <input type="text" th:field="*{firstName}" th:errorclass="invalid">
+                    <input type="text" th:field="*{firstName}" th:errorclass="invalid" autocomplete="given-name" autofocus>
                     <small class="error" th:errors="*{firstName}"></small>
                 </label>
                 <label>Last name
-                    <input type="text" th:field="*{lastName}" th:errorclass="invalid">
+                    <input type="text" th:field="*{lastName}" th:errorclass="invalid" autocomplete="family-name">
                     <small class="error" th:errors="*{lastName}"></small>
                 </label>
             </div>
             <label>Email
-                <input type="email" th:field="*{email}" th:errorclass="invalid">
+                <input type="email" th:field="*{email}" th:errorclass="invalid" autocomplete="email">
                 <small class="error" th:errors="*{email}"></small>
             </label>
-            <label>Password
-                <input type="password" th:field="*{password}" th:errorclass="invalid">
-                <small class="error" th:errors="*{password}"></small>
+            <label>Organisation name
+                <input type="text" th:field="*{organizationName}" th:errorclass="invalid" autocomplete="organization">
+                <small class="error" th:errors="*{organizationName}"></small>
             </label>
-            <label>Confirm password
-                <input type="password" th:field="*{confirmPassword}">
-                <small class="error" th:errors="*{passwordConfirmed}"></small>
+
+            <p class="section-label">Your business</p>
+            <label>Market you're active in
+                <select th:field="*{market}" th:errorclass="invalid" id="market">
+                    <option value="">Choose a country</option>
+                    <option th:each="m : ${catalog.markets()}" th:value="${m.code()}" th:text="${m.name()}">Sweden</option>
+                    <option value="OTHER">Other (not listed)</option>
+                </select>
+                <small class="error" th:errors="*{market}"></small>
             </label>
-            <button type="submit">Sign up</button>
+            <label id="market-other-field" th:classappend="${form.market == 'OTHER'} ? '' : 'hidden'">Which market?
+                <input type="text" th:field="*{marketOther}" th:classappend="${#fields.hasErrors('marketOtherFilled')} ? 'invalid'" placeholder="e.g. Poland">
+                <small class="error" th:errors="*{marketOtherFilled}"></small>
+            </label>
+
+            <label>Industry
+                <select th:field="*{industry}" th:errorclass="invalid" id="industry">
+                    <option value="">Choose an industry</option>
+                    <option th:each="i : ${catalog.industries()}" th:value="${i.code()}" th:text="${i.label()}">Retail</option>
+                </select>
+                <small class="error" th:errors="*{industry}"></small>
+            </label>
+
+            <label>Collective agreement
+                <select th:field="*{collectiveAgreement}" th:errorclass="invalid" id="agreement">
+                    <option value="">Choose an agreement</option>
+                    <th:block th:each="m : ${catalog.markets()}">
+                        <option th:each="a : ${m.agreements()}" th:value="${a.code()}" th:text="${a.label()}"
+                                th:attr="data-market=${m.code()},data-industry=${a.industry()}">Agreement</option>
+                    </th:block>
+                    <option value="UNLISTED">Another agreement (not listed)</option>
+                    <option value="NONE">No collective agreement</option>
+                </select>
+                <small class="muted">Pick the one most of your staff are on.</small>
+                <small class="error" th:errors="*{collectiveAgreement}"></small>
+            </label>
+
+            <p class="section-label">Sign-in</p>
+            <div class="row">
+                <label>Password
+                    <input type="password" th:field="*{password}" th:errorclass="invalid" autocomplete="new-password">
+                    <small class="error" th:errors="*{password}"></small>
+                </label>
+                <label>Confirm password
+                    <input type="password" th:field="*{confirmPassword}" autocomplete="new-password">
+                    <small class="error" th:errors="*{passwordConfirmed}"></small>
+                </label>
+            </div>
+            <button type="submit" class="block">Create account</button>
         </form>
-        <p class="muted">Already have an account? <a th:href="@{/login}">Log in</a></p>
+        <p class="muted center">Already have an account? <a th:href="@{/login}">Log in</a></p>
     </div>
 </main>
+<script>
+    // Shows the free-text market field for "Other", and limits the agreements to the chosen market.
+    (function () {
+        const market = document.getElementById('market');
+        const industry = document.getElementById('industry');
+        const agreement = document.getElementById('agreement');
+        const otherField = document.getElementById('market-other-field');
+        const all = Array.from(agreement.options).map(o => ({
+            value: o.value, text: o.text, market: o.dataset.market || null, industry: o.dataset.industry || null
+        }));
+
+        function refresh() {
+            otherField.classList.toggle('hidden', market.value !== 'OTHER');
+            const keep = agreement.value;
+            const forMarket = all.filter(o => o.market && o.market === market.value);
+            // Agreements for the chosen industry first.
+            forMarket.sort((a, b) => (b.industry === industry.value) - (a.industry === industry.value));
+            const choices = [
+                { value: '', text: market.value ? 'Choose an agreement' : 'Choose a market first' },
+                ...forMarket,
+                ...all.filter(o => o.value === 'UNLISTED' || o.value === 'NONE')
+            ];
+            agreement.replaceChildren(...choices.map(o => new Option(o.text, o.value)));
+            agreement.disabled = !market.value;
+            agreement.value = choices.some(o => o.value === keep) ? keep : '';
+        }
+
+        market.addEventListener('change', refresh);
+        industry.addEventListener('change', refresh);
+        refresh();
+    })();
+</script>
 </body>
 </html>
