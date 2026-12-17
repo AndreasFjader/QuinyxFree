@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: QuinyxFree
+  datasource:
+    # Used when running without Spring Boot's Docker Compose support (e.g. `java -jar`).
+    url: jdbc:mysql://localhost:3306/quinyxfree
+    username: quinyx
+    password: quinyx
+  docker:
+    compose:
+      file: docker-compose.yml
+      # Keep the database running between app restarts.
+      lifecycle-management: start-only
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  thymeleaf:
+    cache: false
+
+server:
+  port: 8080

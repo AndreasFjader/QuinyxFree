@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments/layout :: head('Users')}"></head>
+<body>
+<header th:replace="~{fragments/layout :: nav}"></header>
+<main class="container">
+    <div class="header-row">
+        <h1>Users</h1>
+        <a class="button" th:href="@{/users/new}">Add user</a>
+    </div>
+    <div th:if="${message}" class="alert success" th:text="${message}"></div>
+    <table>
+        <thead>
+        <tr><th>Name</th><th>Email</th><th>Role</th><th>Added</th><th></th></tr>
+        </thead>
+        <tbody>
+        <tr th:each="u : ${users}">
+            <td th:text="${u.fullName}"></td>
+            <td th:text="${u.email}"></td>
+            <td><span class="badge" th:text="${u.role.label}"></span></td>
+            <td th:text="${#temporals.format(u.createdAt, 'yyyy-MM-dd')}"></td>
+            <td class="actions">
+                <form th:if="${u.role.name() != 'MANAGER' and u.id != currentUser.userId}"
+                      th:action="@{/users/{id}/delete(id=${u.id})}" method="post" class="inline"
+                      onsubmit="return confirm('Remove this user?')">
+                    <button type="submit" class="link danger">Remove</button>
+                </form>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+</main>
+</body>
+</html>

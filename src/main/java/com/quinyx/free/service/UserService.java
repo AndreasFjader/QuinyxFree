@@ -1,0 +1,101 @@
+package com.quinyx.free.service;
+
+import com.quinyx.free.model.AppUser;
+import com.quinyx.free.model.Organization;
+import com.quinyx.free.model.Role;
+import com.quinyx.free.repository.AppUserRepository;
+import com.quinyx.free.repository.OrganizationRepository;
+import com.quinyx.free.security.AppUserPrincipal;
+import com.quinyx.free.web.NewUserForm;
+import com.quinyx.free.web.SignupForm;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+
+@Service
+@RequiredArgsConstructor
+public class UserService {
+
+    /** Roles a manager or admin may give to users they add. */
+    public static final List<Role> ASSIGNABLE_ROLES = List.of(Role.ADMIN, Role.USER);
+
+    private final AppUserRepository userRepository;
+    private final OrganizationRepository organizationRepository;
+    private final PasswordEncoder passwordEncoder;
+
+    /** Creates a new organization with the signing-up person as its manager. */
+    @Transactional
+    public AppUser signUp(SignupForm form) {
+        String email = normalizeEmail(form.getEmail());
+        ensureEmailFree(email);
+
+        Organization organization = organizationRepository.save(new Organization(form.getOrganizationName().trim()));
+        return userRepository.save(newUser(form.getFirstName(), form.getLastName(), email, form.getPassword(),
+                Role.MANAGER, organization));
+    }
+
+    /** Adds an Admin or User to the current user's organization. */
+    @Transactional
+    public AppUser addUser(AppUserPrincipal currentUser, NewUserForm form) {
+        if (!ASSIGNABLE_ROLES.contains(form.getRole())) {
+            throw new AccessDeniedException("Role " + form.getRole() + " cannot be assigned");
+        }
+        String email = normalizeEmail(form.getEmail());
+        ensureEmailFree(email);
+
+        Organization organization = organizationRepository.getReferenceById(currentUser.organizationId());
+        return userRepository.save(newUser(form.getFirstName(), form.getLastName(), email, form.getPassword(),
+                form.getRole(), organization));
+    }
+
+    @Transactional(readOnly = true)
+    public List<AppUser> listUsers(AppUserPrincipal currentUser) {
+        return userRepository.findByOrganizationId(currentUser.organizationId()).stream()
+                .sorted(Comparator.comparing(AppUser::getRole)
+                        .thenComparing(AppUser::getLastName, String.CASE_INSENSITIVE_ORDER)
+                        .thenComparing(AppUser::getFirstName, String.CASE_INSENSITIVE_ORDER))
+                .toList();
+    }
+
+    /** Removes a user from the current user's organization. Managers and yourself cannot be removed. */
+    @Transactional
+    public void deleteUser(AppUserPrincipal currentUser, Long userId) {
+        AppUser user = userRepository.findByIdAndOrganizationId(userId, currentUser.organizationId())
+                .orElseThrow(() -> new AccessDeniedException("User not found in your organization"));
+        if (user.getId().equals(currentUser.userId())) {
+            throw new AccessDeniedException("You cannot remove yourself");
+        }
+        if (user.getRole() == Role.MANAGER) {
+            throw new AccessDeniedException("The manager cannot be removed");
+        }
+        userRepository.delete(user);
+    }
+
+    private AppUser newUser(String firstName, String lastName, String email, String rawPassword,
+                            Role role, Organization organization) {
+        AppUser user = new AppUser();
+        user.setFirstName(firstName.trim());
+        user.setLastName(lastName.trim());
+        user.setEmail(email);
+        user.setPasswordHash(passwordEncoder.encode(rawPassword));
+        user.setRole(role);
+        user.setOrganization(organization);
+        return user;
+    }
+
+    private void ensureEmailFree(String email) {
+        if (userRepository.existsByEmailIgnoreCase(email)) {
+            throw new EmailAlreadyUsedException(email);
+        }
+    }
+
+    private static String normalizeEmail(String email) {
+        return email.trim().toLowerCase(Locale.ROOT);
+    }
+}

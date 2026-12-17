@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments/layout :: head('Add user')}"></head>
+<body>
+<header th:replace="~{fragments/layout :: nav}"></header>
+<main class="container narrow">
+    <div class="card">
+        <h1>Add user</h1>
+        <form th:action="@{/users}" th:object="${form}" method="post" novalidate>
+            <div class="row">
+                <label>First name
+                    <input type="text" th:field="*{firstName}" th:errorclass="invalid" autofocus>
+                    <small class="error" th:errors="*{firstName}"></small>
+                </label>
+                <label>Last name
+                    <input type="text" th:field="*{lastName}" th:errorclass="invalid">
+                    <small class="error" th:errors="*{lastName}"></small>
+                </label>
+            </div>
+            <label>Email
+                <input type="email" th:field="*{email}" th:errorclass="invalid">
+                <small class="error" th:errors="*{email}"></small>
+            </label>
+            <label>Initial password
+                <input type="password" th:field="*{password}" th:errorclass="invalid">
+                <small class="error" th:errors="*{password}"></small>
+            </label>
+            <label>Role
+                <select th:field="*{role}">
+                    <option th:each="r : ${roles}" th:value="${r}" th:text="${r.label}"></option>
+                </select>
+                <small class="error" th:errors="*{role}"></small>
+            </label>
+            <div class="row end">
+                <a class="button secondary" th:href="@{/users}">Cancel</a>
+                <button type="submit">Add user</button>
+            </div>
+        </form>
+    </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments/layout :: head('Sign up')}"></head>
+<body>
+<header th:replace="~{fragments/layout :: nav}"></header>
+<main class="container narrow">
+    <div class="card">
+        <h1>Create your organization</h1>
+        <p class="muted">You'll be the organization's manager.</p>
+        <form th:action="@{/signup}" th:object="${form}" method="post" novalidate>
+            <div th:if="${#fields.hasGlobalErrors()}" class="alert error">
+                <p th:each="err : ${#fields.globalErrors()}" th:text="${err}"></p>
+            </div>
+            <label>Organization name
+                <input type="text" th:field="*{organizationName}" th:errorclass="invalid" autofocus>
+                <small class="error" th:errors="*{organizationName}"></small>
+            </label>
+            <div class="row">
+                <label>First name
+                    <input type="text" th:field="*{firstName}" th:errorclass="invalid">
+                    <small class="error" th:errors="*{firstName}"></small>
+                </label>
+                <label>Last name
+                    <input type="text" th:field="*{lastName}" th:errorclass="invalid">
+                    <small class="error" th:errors="*{lastName}"></small>
+                </label>
+            </div>
+            <label>Email
+                <input type="email" th:field="*{email}" th:errorclass="invalid">
+                <small class="error" th:errors="*{email}"></small>
+            </label>
+            <label>Password
+                <input type="password" th:field="*{password}" th:errorclass="invalid">
+                <small class="error" th:errors="*{password}"></small>
+            </label>
+            <label>Confirm password
+                <input type="password" th:field="*{confirmPassword}">
+                <small class="error" th:errors="*{passwordConfirmed}"></small>
+            </label>
+            <button type="submit">Sign up</button>
+        </form>
+        <p class="muted">Already have an account? <a th:href="@{/login}">Log in</a></p>
+    </div>
+</main>
+</body>
+</html>

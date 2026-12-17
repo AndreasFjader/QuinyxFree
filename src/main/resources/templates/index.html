@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments/layout :: head('Welcome')}"></head>
+<body>
+<header th:replace="~{fragments/layout :: nav}"></header>
+<main class="container narrow center">
+    <h1>Welcome to QuinyxFree</h1>
+    <p class="muted">Sign up to create your organization. You'll be its manager and can add admins and users.</p>
+    <p>
+        <a class="button" th:href="@{/signup}">Create an organization</a>
+        <a class="button secondary" th:href="@{/login}">Log in</a>
+    </p>
+</main>
+</body>
+</html>
