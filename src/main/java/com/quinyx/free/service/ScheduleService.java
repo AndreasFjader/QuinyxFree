@@ -36,7 +36,7 @@ public class ScheduleService {
     /** The longest period the schedule page loads at once: a month view shows up to six weeks. */
     public static final int MAX_RANGE_DAYS = 42;
 
-    /** Loads shifts, approved absences and templates for the days from–to (inclusive). */
+    /** Loads shifts, absences, open requests and templates for the days from–to (inclusive). */
     @Transactional(readOnly = true)
     public ScheduleDto range(AppUserPrincipal currentUser, LocalDate from, LocalDate to) {
         if (to.isBefore(from)) throw new IllegalArgumentException("The last day can't be before the first day");
@@ -56,13 +56,26 @@ public class ScheduleService {
         List<ShiftDto> shifts = shiftRepository.findByOrganizationIdAndDateBetweenOrderByDateAscStartAsc(org, from, to)
                 .stream().map(ScheduleService::toDto).toList();
 
+        // Approved absences for everyone; pending ones only for managers, or an employee's own.
+        boolean manager = currentUser.role() != Role.USER;
         List<AbsenceDto> absences = new ArrayList<>();
-        for (Absence a : absenceRepository.findByOrganizationIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
-                org, AbsenceStatus.APPROVED, to, from)) {
-            for (LocalDate d = max(a.getStartDate(), from); !d.isAfter(min(a.getEndDate(), to)); d = d.plusDays(1)) {
-                absences.add(new AbsenceDto(a.getEmployee().getId(), d, a.getType().name(), a.getType().getLabel()));
+        for (AbsenceStatus status : List.of(AbsenceStatus.APPROVED, AbsenceStatus.PENDING)) {
+            for (Absence a : absenceRepository.findByOrganizationIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+                    org, status, to, from)) {
+                boolean pending = status == AbsenceStatus.PENDING;
+                if (pending && !manager && !a.getEmployee().getId().equals(currentUser.userId())) continue;
+                for (LocalDate d = max(a.getStartDate(), from); !d.isAfter(min(a.getEndDate(), to)); d = d.plusDays(1)) {
+                    absences.add(new AbsenceDto(a.getId(), a.getEmployee().getId(), d, a.getType().name(), a.getType().getLabel(), pending));
+                }
             }
         }
+
+        List<RequestDto> requests = absenceRepository.findByOrganizationIdAndStatusOrderByStartDateAsc(org, AbsenceStatus.PENDING)
+                .stream()
+                .filter(a -> manager || a.getEmployee().getId().equals(currentUser.userId()))
+                .map(a -> new RequestDto(a.getId(), a.getEmployee().getId(), a.getType().name(), a.getType().getLabel(),
+                        a.getStartDate(), a.getEndDate(), a.getDays(), a.getComment(), a.getRequestedByName(), a.getCreatedAt()))
+                .toList();
 
         List<ShiftTemplate> templates = templateRepository.findByOrganizationIdOrderByTitleAsc(org);
         List<Long> recent = templates.stream()
@@ -71,7 +84,8 @@ public class ScheduleService {
                 .map(ShiftTemplate::getId).limit(4).toList();
 
         return new ScheduleDto(from, to, LocalDate.now(), currentUser.role() != Role.USER, employees, shifts, absences,
-                templates.stream().map(ScheduleService::toDto).toList(), recent);
+                templates.stream().map(ScheduleService::toDto).toList(), recent, requests,
+                Arrays.stream(AbsenceType.values()).map(t -> new AbsenceTypeDto(t.name(), t.getLabel(), t.isCommentRequired())).toList());
     }
 
     /**

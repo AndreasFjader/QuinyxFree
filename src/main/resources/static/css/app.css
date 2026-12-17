@@ -359,3 +359,39 @@ button.m-shift.t-sage:hover { background: #C0D8CB; } button.m-shift.t-sand:hover
 .cell button.add.add-more { flex: none; height: 22px; font-size: 15px; line-height: 1; opacity: 0; }
 .cell:hover button.add.add-more, .cell button.add.add-more:focus-visible { opacity: 1; }
 @media (hover: none) { .cell button.add.add-more, button.m-add { opacity: 1; } }
+
+/* "+" menu: Shift or Absence */
+.add-menu { position: fixed; z-index: 9; display: flex; flex-direction: column; min-width: 168px; padding: 4px; background: #fff; border: 1px solid var(--field); border-radius: 10px; box-shadow: 0 8px 24px rgba(27,30,29,.14); }
+.add-menu button { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 12px; border: none; border-radius: 6px; background: transparent; color: var(--text); font-size: 14px; font-weight: 700; justify-content: flex-start; }
+.add-menu button:hover, .add-menu button:focus-visible { background: var(--hover); color: var(--text); border: none; }
+.add-menu button svg { color: var(--muted); }
+button.add[aria-expanded="true"] { border-color: #A2B5C3; background: #F9FAFB; opacity: 1; }
+
+/* Absence requests: bell on the row, dashed chip on the days */
+.g-who { min-width: 0; flex: 1; }
+button.bell { position: relative; flex: none; width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: none; border-radius: 8px; background: #FBE9EC; color: #B23D59; }
+button.bell:hover, button.bell:focus-visible { background: #F6D3DA; color: #8E2943; border: none; }
+.bell-n { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9999px; background: #B23D59; color: #fff; font-size: 10px; font-weight: 800; line-height: 17px; text-align: center; box-shadow: 0 0 0 2px #fff; }
+button.abs-chip { width: 100%; height: auto; border: none; text-align: left; font-family: inherit; cursor: pointer; }
+.abs-chip.is-pending { background-color: #fff !important; background-image: none; box-shadow: inset 0 0 0 1.5px #B26B00; color: #7A5300; border-style: dashed; }
+button.abs-chip.is-pending { border: 1.5px dashed #B26B00; box-shadow: none; }
+button.abs-chip.is-pending:hover, button.abs-chip.is-pending:focus-visible { background-color: #FFF4D6 !important; color: #7A5300; border: 1.5px dashed #B26B00; }
+.abs-chip.is-flash { animation: req-flash 1.2s ease-in-out 3; }
+@keyframes req-flash { 50% { background-color: #FFE7A3 !important; box-shadow: 0 0 0 3px #F0D58A; } }
+@media (prefers-reduced-motion: reduce) { .abs-chip.is-flash { animation: none; box-shadow: 0 0 0 3px #F0D58A; } }
+.d-abs button.abs-chip, .m-cell button.abs-chip { width: auto; }
+.m-cell button.abs-chip { width: 100%; }
+
+.req-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 6px; }
+.req-card.is-focus { border-color: #B26B00; box-shadow: 0 0 0 3px #FFF4D6; }
+.req-card:focus { outline: none; }
+.req-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.req-card .absence-comment { margin: 0; }
+.req-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.req-actions .button { height: 36px; padding: 0 16px; }
+
+/* Absence dialog: the old page's form inside a dialog */
+.abs-form { display: flex; flex-direction: column; gap: 14px; margin: 0; }
+.abs-form label { margin-bottom: 0; }
+.abs-form .type-choice { margin: 0; }
+.abs-form select, .abs-form input[type="date"] { height: 40px; }
