@@ -11,10 +11,11 @@
     <div th:if="${message}" class="alert success" th:text="${message}"></div>
     <table>
         <thead>
-        <tr><th>Name</th><th>Email</th><th>Role</th><th>Added</th><th></th></tr>
+        <tr><th>Badge</th><th>Name</th><th>Email</th><th>Date of birth</th><th>Role</th><th>Added</th><th></th></tr>
         </thead>
         <tbody>
         <tr th:each="u : ${users}">
+            <td th:text="${u.badgeNumber} ?: '—'"></td>
             <td>
                 <span class="name-cell">
                     <span th:text="${u.fullName}">Name</span>
@@ -27,6 +28,7 @@
                 </span>
             </td>
             <td th:text="${u.email}"></td>
+            <td th:text="${u.dateOfBirth} ? ${#temporals.format(u.dateOfBirth, 'yyyy-MM-dd')} : '—'"></td>
             <td><span class="badge" th:text="${u.role.label}"></span></td>
             <td th:text="${#temporals.format(u.createdAt, 'yyyy-MM-dd')}"></td>
             <td class="actions">

@@ -21,6 +21,16 @@
                 <input type="email" th:field="*{email}" th:errorclass="invalid">
                 <small class="error" th:errors="*{email}"></small>
             </label>
+            <div class="row">
+                <label>Badge number
+                    <input type="text" th:field="*{badgeNumber}" th:errorclass="invalid" placeholder="Assigned automatically">
+                    <small class="error" th:errors="*{badgeNumber}"></small>
+                </label>
+                <label>Date of birth
+                    <input type="date" th:field="*{dateOfBirth}" th:errorclass="invalid">
+                    <small class="error" th:errors="*{dateOfBirth}"></small>
+                </label>
+            </div>
             <label>Initial password
                 <input type="password" th:field="*{password}" th:errorclass="invalid">
                 <small class="error" th:errors="*{password}"></small>

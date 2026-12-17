@@ -17,6 +17,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -49,7 +50,7 @@ public class UserService {
         organization.setCollectiveAgreement(form.getCollectiveAgreement());
         organization = organizationRepository.save(organization);
         return userRepository.save(newUser(form.getFirstName(), form.getLastName(), email, form.getPassword(),
-                Role.MANAGER, organization));
+                Role.MANAGER, organization, null, null));
     }
 
     /** Adds an Admin or User to the current user's organization. */
@@ -63,7 +64,7 @@ public class UserService {
 
         Organization organization = organizationRepository.getReferenceById(currentUser.organizationId());
         return userRepository.save(newUser(form.getFirstName(), form.getLastName(), email, form.getPassword(),
-                form.getRole(), organization));
+                form.getRole(), organization, form.getBadgeNumber(), form.getDateOfBirth()));
     }
 
     @Transactional(readOnly = true)
@@ -92,7 +93,7 @@ public class UserService {
     }
 
     private AppUser newUser(String firstName, String lastName, String email, String rawPassword,
-                            Role role, Organization organization) {
+                            Role role, Organization organization, String badgeNumber, LocalDate dateOfBirth) {
         AppUser user = new AppUser();
         user.setFirstName(firstName.trim());
         user.setLastName(lastName.trim());
@@ -100,7 +101,16 @@ public class UserService {
         user.setPasswordHash(passwordEncoder.encode(rawPassword));
         user.setRole(role);
         user.setOrganization(organization);
+        user.setBadgeNumber(badgeNumber == null || badgeNumber.isBlank()
+                ? nextBadgeNumber()
+                : badgeNumber.trim());
+        user.setDateOfBirth(dateOfBirth);
         return user;
+    }
+
+    /** Badge numbers count up from 1 across all users. */
+    private String nextBadgeNumber() {
+        return String.valueOf(userRepository.findHighestNumericBadgeNumber() + 1);
     }
 
     private void ensureEmailFree(String email) {
