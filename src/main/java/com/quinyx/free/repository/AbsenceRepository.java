@@ -1,0 +1,34 @@
+package com.quinyx.free.repository;
+
+import com.quinyx.free.model.Absence;
+import com.quinyx.free.model.AbsenceStatus;
+import org.springframework.data.jpa.repository.EntityGraph;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+
+import java.util.List;
+import java.util.Optional;
+
+public interface AbsenceRepository extends JpaRepository<Absence, Long> {
+
+    @EntityGraph(attributePaths = "employee")
+    List<Absence> findByOrganizationIdOrderByStartDateDesc(Long organizationId);
+
+    List<Absence> findByEmployeeIdOrderByStartDateDesc(Long employeeId);
+
+    @EntityGraph(attributePaths = "employee")
+    Optional<Absence> findByIdAndOrganizationId(Long id, Long organizationId);
+
+    long countByOrganizationIdAndStatus(Long organizationId, AbsenceStatus status);
+
+    /** Rows of [employee id, number of pending requests]. */
+    @Query("select a.employee.id, count(a) from Absence a "
+            + "where a.organization.id = :organizationId and a.status = com.quinyx.free.model.AbsenceStatus.PENDING "
+            + "group by a.employee.id")
+    List<Object[]> countPendingByEmployee(Long organizationId);
+
+    @Modifying
+    @Query("delete from Absence a where a.employee.id = :employeeId")
+    void deleteByEmployeeId(Long employeeId);
+}

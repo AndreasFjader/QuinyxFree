@@ -1,6 +1,7 @@
 package com.quinyx.free.controller;
 
 import com.quinyx.free.security.AppUserPrincipal;
+import com.quinyx.free.service.AbsenceService;
 import com.quinyx.free.service.EmailAlreadyUsedException;
 import com.quinyx.free.service.UserService;
 import com.quinyx.free.web.NewUserForm;
@@ -19,6 +20,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 public class UserController {
 
   private final UserService userService;
+  private final AbsenceService absenceService;
 
   @ModelAttribute
   void common(@AuthenticationPrincipal AppUserPrincipal currentUser, Model model) {
@@ -29,6 +31,7 @@ public class UserController {
   @GetMapping
   public String list(@AuthenticationPrincipal AppUserPrincipal currentUser, Model model) {
     model.addAttribute("users", userService.listUsers(currentUser));
+    model.addAttribute("pendingByEmployee", absenceService.pendingByEmployee(currentUser));
     return "users/list";
   }
 

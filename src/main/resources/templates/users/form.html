@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
-<head th:replace="~{fragments/layout :: head('Add user')}"></head>
+<head th:replace="~{fragments/layout :: head('Add employee')}"></head>
 <body>
-<header th:replace="~{fragments/layout :: nav}"></header>
-<main class="container narrow">
+<div th:replace="~{fragments/layout :: shell('employees', ~{::main})}">
+<main class="page narrow">
     <div class="card">
-        <h1>Add user</h1>
+        <h1>Add employee</h1>
         <form th:action="@{/users}" th:object="${form}" method="post" novalidate>
             <div class="row">
                 <label>First name
@@ -33,10 +33,11 @@
             </label>
             <div class="row end">
                 <a class="button secondary" th:href="@{/users}">Cancel</a>
-                <button type="submit">Add user</button>
+                <button type="submit">Add employee</button>
             </div>
         </form>
     </div>
 </main>
+</div>
 </body>
 </html>

@@ -1,12 +1,12 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
-<head th:replace="~{fragments/layout :: head('Users')}"></head>
+<head th:replace="~{fragments/layout :: head('Employees')}"></head>
 <body>
-<header th:replace="~{fragments/layout :: nav}"></header>
-<main class="container">
+<div th:replace="~{fragments/layout :: shell('employees', ~{::main})}">
+<main class="page">
     <div class="header-row">
-        <h1>Users</h1>
-        <a class="button" th:href="@{/users/new}">Add user</a>
+        <h1>Employees</h1>
+        <a class="button" th:href="@{/users/new}">Add employee</a>
     </div>
     <div th:if="${message}" class="alert success" th:text="${message}"></div>
     <table>
@@ -15,7 +15,17 @@
         </thead>
         <tbody>
         <tr th:each="u : ${users}">
-            <td th:text="${u.fullName}"></td>
+            <td>
+                <span class="name-cell">
+                    <span th:text="${u.fullName}">Name</span>
+                    <a th:if="${pendingByEmployee.containsKey(u.id)}" class="notify"
+                       th:href="@{/absences} + '#pending'"
+                       th:title="${pendingByEmployee.get(u.id)} == 1 ? '1 absence request to review' : ${pendingByEmployee.get(u.id)} + ' absence requests to review'">
+                        <span class="notify-dot" aria-hidden="true"></span>
+                        <span th:text="${pendingByEmployee.get(u.id)} == 1 ? '1 absence request' : ${pendingByEmployee.get(u.id)} + ' absence requests'">1 absence request</span>
+                    </a>
+                </span>
+            </td>
             <td th:text="${u.email}"></td>
             <td><span class="badge" th:text="${u.role.label}"></span></td>
             <td th:text="${#temporals.format(u.createdAt, 'yyyy-MM-dd')}"></td>
@@ -30,5 +40,6 @@
         </tbody>
     </table>
 </main>
+</div>
 </body>
 </html>

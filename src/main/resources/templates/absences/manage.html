@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments/layout :: head('Absences')}"></head>
+<body>
+<div th:replace="~{fragments/layout :: shell('absences', ~{::main})}">
+<main class="page">
+    <h1>Absences</h1>
+    <div th:if="${message}" class="alert success" th:text="${message}"></div>
+
+    <section id="pending" class="card" th:classappend="${#lists.isEmpty(pending)} ? '' : 'card-attention'">
+        <h2>
+            <span th:if="${!#lists.isEmpty(pending)}" class="notify-dot" aria-hidden="true"></span>
+            Requests to review
+            <span th:if="${!#lists.isEmpty(pending)}" class="count" th:text="${#lists.size(pending)}">2</span>
+        </h2>
+        <p th:if="${#lists.isEmpty(pending)}" class="muted">No requests waiting. You're all caught up.</p>
+        <div th:each="a : ${pending}" class="request-row" th:id="'request-' + ${a.id}">
+            <div class="avatar" th:text="${#strings.substring(a.employee.firstName,0,1)} + ${#strings.substring(a.employee.lastName,0,1)}">LB</div>
+            <div class="request-body">
+                <strong th:text="${a.employee.fullName}">Name</strong>
+                <div>
+                    <span class="type-pill" th:classappend="'type-' + ${#strings.toLowerCase(a.type.name())}" th:text="${a.type.label}">Sick</span>
+                    <span th:text="${a.startDate == a.endDate} ? ${#temporals.format(a.startDate, 'EEE d MMM')} : ${#temporals.format(a.startDate, 'EEE d MMM')} + ' – ' + ${#temporals.format(a.endDate, 'EEE d MMM')}"></span>
+                    <span class="muted" th:text="'· ' + (${a.days} == 1 ? '1 day' : ${a.days} + ' days')"></span>
+                </div>
+                <p th:if="${a.comment}" class="absence-comment" th:text="${a.comment}"></p>
+            </div>
+            <div class="request-actions">
+                <form th:action="@{/absences/{id}/reject(id=${a.id})}" method="post" class="inline">
+                    <button type="submit" class="button secondary">Reject</button>
+                </form>
+                <form th:action="@{/absences/{id}/approve(id=${a.id})}" method="post" class="inline">
+                    <button type="submit">Approve</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <div class="two-col">
+        <section class="card">
+            <h2>Add absence</h2>
+            <p class="muted">Added by you, so it's approved straight away.</p>
+            <form th:action="@{/absences}" th:object="${form}" method="post" novalidate>
+                <label>Employee
+                    <select th:field="*{employeeId}" th:errorclass="invalid">
+                        <option value="">Choose who is absent</option>
+                        <option th:each="e : ${employees}" th:value="${e.id}" th:text="${e.fullName}">Name</option>
+                    </select>
+                    <small class="error" th:errors="*{employeeId}"></small>
+                </label>
+                <th:block th:replace="~{absences/fields :: fields}"></th:block>
+                <button type="submit" class="block">Add absence</button>
+            </form>
+        </section>
+
+        <section>
+            <h2>All absences</h2>
+            <p th:if="${#lists.isEmpty(handled)}" class="muted">Approved and rejected absences show up here.</p>
+            <table th:unless="${#lists.isEmpty(handled)}">
+                <thead><tr><th>Employee</th><th>Type</th><th>When</th><th>Status</th></tr></thead>
+                <tbody>
+                <tr th:each="a : ${handled}">
+                    <td th:text="${a.employee.fullName}"></td>
+                    <td><span class="type-pill" th:classappend="'type-' + ${#strings.toLowerCase(a.type.name())}" th:text="${a.type.label}"></span></td>
+                    <td>
+                        <span th:text="${a.startDate == a.endDate} ? ${#temporals.format(a.startDate, 'd MMM')} : ${#temporals.format(a.startDate, 'd MMM')} + ' – ' + ${#temporals.format(a.endDate, 'd MMM')}"></span>
+                        <small th:if="${a.comment}" class="muted block-text" th:text="${a.comment}"></small>
+                    </td>
+                    <td><span class="status" th:classappend="'status-' + ${#strings.toLowerCase(a.status.name())}" th:text="${a.status.label}"></span></td>
+                </tr>
+                </tbody>
+            </table>
+        </section>
+    </div>
+</main>
+</div>
+</body>
+</html>

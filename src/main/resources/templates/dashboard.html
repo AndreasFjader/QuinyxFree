@@ -2,17 +2,28 @@
 <html xmlns:th="http://www.thymeleaf.org" xmlns:sec="http://www.thymeleaf.org/extras/spring-security">
 <head th:replace="~{fragments/layout :: head('Dashboard')}"></head>
 <body>
-<header th:replace="~{fragments/layout :: nav}"></header>
-<main class="container">
+<div th:replace="~{fragments/layout :: shell('home', ~{::main})}">
+<main class="page">
     <div th:if="${param.welcome}" class="alert success">Your account is ready. Welcome aboard!</div>
     <h1 th:text="${currentUser.organizationName}">Organization</h1>
     <p class="muted">Signed in as <strong th:text="${currentUser.fullName}"></strong>
         (<span th:text="${currentUser.role.label}"></span>).</p>
+    <div class="card card-attention" sec:authorize="hasAnyRole('MANAGER','ADMIN')" th:if="${pendingAbsenceCount > 0}">
+        <h2><span class="notify-dot" aria-hidden="true"></span> Absence requests <span class="count" th:text="${pendingAbsenceCount}">2</span></h2>
+        <p th:text="${pendingAbsenceCount} == 1 ? 'One request is waiting for you to approve or reject.' : ${pendingAbsenceCount} + ' requests are waiting for you to approve or reject.'"></p>
+        <a class="button" th:href="@{/absences} + '#pending'">Review requests</a>
+    </div>
+    <div class="card" sec:authorize="hasRole('USER')">
+        <h2>Need time off?</h2>
+        <p>Tell your manager you're sick, going on vacation or away for another reason.</p>
+        <a class="button" th:href="@{/absences}">Request absence</a>
+    </div>
     <div class="card" sec:authorize="hasAnyRole('MANAGER','ADMIN')">
-        <h2>Team</h2>
-        <p>Add admins and users to your organization.</p>
-        <a class="button" th:href="@{/users}">Manage users</a>
+        <h2>Employees</h2>
+        <p>Add the people you schedule, and admins who help you run it.</p>
+        <a class="button" th:href="@{/users}">Manage employees</a>
     </div>
 </main>
+</div>
 </body>
 </html>

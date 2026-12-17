@@ -4,6 +4,7 @@ import com.quinyx.free.catalog.SignupCatalog;
 import com.quinyx.free.model.AppUser;
 import com.quinyx.free.model.Organization;
 import com.quinyx.free.model.Role;
+import com.quinyx.free.repository.AbsenceRepository;
 import com.quinyx.free.repository.AppUserRepository;
 import com.quinyx.free.repository.OrganizationRepository;
 import com.quinyx.free.security.AppUserPrincipal;
@@ -28,6 +29,7 @@ public class UserService {
 
     private final AppUserRepository userRepository;
     private final OrganizationRepository organizationRepository;
+    private final AbsenceRepository absenceRepository;
     private final PasswordEncoder passwordEncoder;
 
     /** Creates a new organization with the signing-up person as its manager. */
@@ -82,6 +84,7 @@ public class UserService {
         if (user.getRole() == Role.MANAGER) {
             throw new AccessDeniedException("The manager cannot be removed");
         }
+        absenceRepository.deleteByEmployeeId(user.getId());
         userRepository.delete(user);
     }
 
