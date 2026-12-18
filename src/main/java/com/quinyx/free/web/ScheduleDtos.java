@@ -64,7 +64,7 @@ public final class ScheduleDtos {
      * dryRun: only work out what would happen, for the dialog's preview.
      */
     public record CopyWeekRequest(LocalDate from, LocalDate to, Integer weeks, List<Long> employeeIds,
-                                  boolean replace, boolean dryRun) {}
+                                  Boolean replace, Boolean dryRun) {}
 
     /** What a copy did (or would do). skipped holds one plain sentence per shift left out. */
     public record CopyWeekResult(int copied, int removed, List<String> skipped, LocalDate firstTarget) {}
