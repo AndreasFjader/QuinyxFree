@@ -36,6 +36,13 @@ public class ScheduleService {
     /** The longest period the schedule page loads at once: a month view shows up to six weeks. */
     public static final int MAX_RANGE_DAYS = 42;
 
+    // Working-time rules for shifts (absences don't follow them). Minutes.
+    static final int MAX_SHIFT = 12 * 60;
+    static final int MIN_DAILY_REST = 11 * 60;
+    static final int MIN_WEEKLY_REST = 35 * 60;
+    static final int MIN_BREAK = 15;
+    static final int MAX_BREAK = 60;
+
     /** Loads shifts, absences, open requests and templates for the days from–to (inclusive). */
     @Transactional(readOnly = true)
     public ScheduleDto range(AppUserPrincipal currentUser, LocalDate from, LocalDate to) {
@@ -108,6 +115,16 @@ public class ScheduleService {
         LocalTime end = time(req.end(), "end");
         if (start.equals(end)) throw new IllegalArgumentException("The shift must end at a different time than it starts");
         List<ShiftBreak> breaks = checkBreaks(start, end, req.breaks() == null ? List.of() : req.breaks());
+        if (minutesBetween(start, end) > MAX_SHIFT) {
+            throw new IllegalArgumentException("A shift can be at most 12 hours (this one is " + hours(minutesBetween(start, end)) + ")");
+        }
+        for (ShiftBreak b : breaks) {
+            long len = minutesBetween(b.getStart(), b.getEnd());
+            if (len < MIN_BREAK || len > MAX_BREAK) {
+                throw new IllegalArgumentException("Breaks must be 15–60 minutes (" + b.getStart().format(HM) + "–"
+                        + b.getEnd().format(HM) + " is " + len + " min)");
+            }
+        }
 
         AppUser employee = userRepository.findByIdAndOrganizationId(req.employeeId(), org)
                 .orElseThrow(() -> new IllegalArgumentException("Choose someone in your organisation"));
@@ -132,6 +149,8 @@ public class ScheduleService {
                         + ". Shifts for the same person can't overlap.");
             }
         }
+
+        checkRest(org, employee, shift.getId(), req.date(), s, e);
 
         for (Absence away : absenceRepository.findByEmployeeIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
                 employee.getId(), AbsenceStatus.APPROVED, req.date().plusDays(1), req.date().minusDays(1))) {
@@ -600,6 +619,55 @@ public class ScheduleService {
                     .append(String.format(Locale.ROOT, "%.2f", paid)).append('\n');
         }
         return csv.toString();
+    }
+
+    /**
+     * Rest rules for a shift at minutes [s, e) from midnight on {@code date}: 11 hours to any shift on another day,
+     * and at least one unbroken 35-hour rest in each calendar week (Monday–Sunday) the shift touches.
+     */
+    private void checkRest(Long org, AppUser employee, Long shiftId, LocalDate date, long s, long e) {
+        String who = employee.getFullName();
+        LocalDate firstWeek = mondayOf(date), lastWeek = mondayOf(date.plusDays(e > 1440 ? 1 : 0));
+        List<Shift> others = shiftRepository.findByOrganizationIdAndEmployeeIdAndDateBetween(
+                org, employee.getId(), min(date.minusDays(2), firstWeek.minusDays(1)), max(date.plusDays(2), lastWeek.plusDays(6)));
+        others.removeIf(o -> o.getId().equals(shiftId));
+
+        for (Shift o : others) {
+            if (o.getDate().equals(date)) continue;  // shifts on the same day may sit closer together
+            long[] r = span(o.getDate(), o.getStart(), o.getEnd(), date);
+            long gap = r[1] <= s ? s - r[1] : r[0] - e;
+            if (gap >= 0 && gap < MIN_DAILY_REST) {
+                throw new IllegalArgumentException(who + " needs 11 hours' rest between shifts. " + o.getTitle() + " "
+                        + o.getStart().format(HM) + "–" + o.getEnd().format(HM) + " on " + o.getDate()
+                        + " leaves only " + hours(gap) + ".");
+            }
+        }
+
+        for (LocalDate monday = firstWeek; !monday.isAfter(lastWeek); monday = monday.plusWeeks(1)) {
+            // Work in the week as minutes from Monday 00:00, clipped to the week; the longest gap is the weekly rest.
+            List<long[]> work = new ArrayList<>();
+            long off = ChronoUnit.DAYS.between(monday, date) * 1440;
+            work.add(new long[]{s + off, e + off});
+            for (Shift o : others) work.add(span(o.getDate(), o.getStart(), o.getEnd(), monday));
+            work.sort((a, b) -> Long.compare(a[0], b[0]));
+            long week = 7 * 1440, free = 0, longest = 0;
+            for (long[] w : work) {
+                long ws = Math.max(0, w[0]), we = Math.min(week, w[1]);
+                if (we <= ws) continue;
+                longest = Math.max(longest, ws - free);
+                free = Math.max(free, we);
+            }
+            longest = Math.max(longest, week - free);
+            if (longest < MIN_WEEKLY_REST) {
+                throw new IllegalArgumentException(who + " needs 35 hours' rest in a row each week. With this shift, the longest rest in week "
+                        + monday.get(java.time.temporal.IsoFields.WEEK_OF_WEEK_BASED_YEAR) + " is " + hours(longest) + ".");
+            }
+        }
+    }
+
+    /** "9 h" or "9 h 30 min". */
+    private static String hours(long minutes) {
+        return minutes / 60 + " h" + (minutes % 60 == 0 ? "" : " " + minutes % 60 + " min");
     }
 
     /** Breaks must have both times, sit inside the shift, end after they start and not overlap. */
