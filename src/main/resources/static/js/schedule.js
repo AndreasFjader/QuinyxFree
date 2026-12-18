@@ -331,6 +331,8 @@
     function showAddMenu(btn, x, y, focus) {
         clearTimeout(menuTimer);
         if (menuFor !== btn) {
+            // Moving straight from one "+" to another: the previous one's menu is closed now, so it loses its open look.
+            if (menuFor) menuFor.removeAttribute('aria-expanded');
             menuFor = btn;
             addMenu.setAttribute('aria-label', btn.getAttribute('aria-label'));
             addMenu.innerHTML = (week.canEdit ? '<button type="button" role="menuitem" data-add="shift">' + ICON_CLOCK + 'Shift</button>' : '')
@@ -544,6 +546,7 @@
             else if (sp[0] >= L || sp[1] > L) err = 'The break must be within the shift (' + d.start + '–' + d.end + ').';
             else if (sp[1] <= sp[0]) err = 'The break must end after it starts.';
             else if (spans.some((o, k) => k !== j && o && o[1] > o[0] && sp[0] < o[1] && o[0] < sp[1])) err = 'Breaks can\'t overlap.';
+            else if (sp[1] - sp[0] < 15 || sp[1] - sp[0] > 60) err = 'A break must be 15–60 minutes (this one is ' + (sp[1] - sp[0]) + ' min).';
             if (err) breakErr = true; else breakTotal += sp[1] - sp[0];
             return { b, err, len: !err && sp ? (sp[1] - sp[0]) + ' min' : '' };
         });
@@ -567,8 +570,9 @@
         const recent = week.recentTemplateIds.map(tpl).filter(Boolean).slice(0, 4);
         const updatable = !!exact && !!d.start && !!d.end && d.start !== d.end && !breakErr
             && sig(exact.start, exact.end, exact.breaks || []) !== sig(d.start, d.end, d.breaks);
-        return { q, exact, found, canCreate, breakRows, breakErr, breakTotal, overlap, sameDay, away, awayClash, awayLater, recent, updatable,
-            canSave: !!q && !!d.start && !!d.end && d.start !== d.end && !breakErr && !!d.date && !overlap && !awayClash };
+        const tooLong = L > 12 * 60;  // the server checks the same; rest between shifts is checked when saving
+        return { q, exact, found, canCreate, breakRows, breakErr, breakTotal, overlap, sameDay, away, awayClash, awayLater, recent, updatable, tooLong, L,
+            canSave: !!q && !!d.start && !!d.end && d.start !== d.end && !breakErr && !!d.date && !overlap && !awayClash && !tooLong };
     }
 
     function paidText(d, v) {
@@ -661,7 +665,9 @@
             + (v.canCreate ? '<button type="button" class="opt opt-new" role="option" aria-selected="false" data-do="create" tabindex="-1">' + ICON_PLUS + 'Save “' + esc(v.q) + '” as a new shift</button>' : '')
             + '</div>' : '';
 
-        const warn = (v.overlap ? '<div class="err" role="alert">' + ICON_ALERT + esc(who.name) + ' already works ' + esc(v.overlap.title) + ' ' + v.overlap.start + '–' + v.overlap.end
+        const warn = (v.tooLong ? '<div class="err" role="alert">' + ICON_ALERT + 'A shift can be at most 12 hours (this one is '
+                + Math.floor(v.L / 60) + ' h' + (v.L % 60 ? ' ' + v.L % 60 + ' min' : '') + ').</div>' : '')
+            + (v.overlap ? '<div class="err" role="alert">' + ICON_ALERT + esc(who.name) + ' already works ' + esc(v.overlap.title) + ' ' + v.overlap.start + '–' + v.overlap.end
                 + (v.overlap.date === d.date ? '' : ' on ' + longDate(v.overlap.date)) + ' at that time. Shifts for the same person can\'t overlap.</div>' : '')
             + (v.sameDay.length ? '<div class="muted small">' + esc(who.name.split(' ')[0]) + ' also works ' + v.sameDay.map((o) => esc(o.title) + ' ' + o.start + '–' + o.end).join(', ') + ' this day.</div>' : '')
             + v.away.map((a) => '<div class="warn" role="status">' + esc(who.name) + ' is away this day (' + esc(a.label.toLowerCase()) + ').</div>').join('')
@@ -698,7 +704,7 @@
             + '<label class="fld">End<input id="shift-end" class="inp" type="time" value="' + esc(d.end) + '"></label>'
             + '<div class="paid">' + paid + '</div></div>'
             + breaks
-            + (d.error ? '<div class="err" role="alert">' + ICON_ALERT + esc(d.error) + '</div>' : '')
+            + (d.error && d.errorFor === shiftKey(d) ? '<div class="err" role="alert">' + ICON_ALERT + esc(d.error) + '</div>' : '')
             + '<div class="d-actions">'
             + '<div class="push-left d-left">'
             + (d.id ? '<button type="button" class="text-btn danger" data-do="delete"' + (v.updatable ? ' aria-label="Delete shift" title="Delete shift">' + ICON_BIN : '>' + ICON_BIN + 'Delete shift') + '</button>' : '')
@@ -1232,10 +1238,12 @@
                 + (outside ? ' · it is on ' + longDate(date) + ', outside this view' : ''));
         } catch (e) {
             saving = false;
-            draft = { ...draft, error: e.message };
+            draft = { ...draft, error: e.message, errorFor: shiftKey(draft) };
             render();
         }
     }
+    // What the server judged: an error from saving goes away once any of this changes.
+    const shiftKey = (d) => JSON.stringify([d.empId, d.date, d.start, d.end, d.title.trim(), d.breaks.map((b) => [b.start, b.end])]);
 
     // Moves between the part-day and the whole-day absence dialog, keeping who, when and the reason.
     function switchLength(mode) {
