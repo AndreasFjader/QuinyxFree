@@ -124,6 +124,12 @@ public class ScheduleController {
         return scheduleService.updateTemplate(currentUser, id, req);
     }
 
+    @PostMapping("/api/schedule/copy")
+    @ResponseBody
+    public CopyWeekResult copyWeek(@AuthenticationPrincipal AppUserPrincipal currentUser, @RequestBody CopyWeekRequest req) {
+        return scheduleService.copyWeek(currentUser, req);
+    }
+
     @DeleteMapping("/api/shifts/{id}")
     @ResponseBody
     public Map<String, Object> delete(@AuthenticationPrincipal AppUserPrincipal currentUser, @PathVariable Long id) {

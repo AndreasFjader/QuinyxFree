@@ -22,7 +22,8 @@
     let week = null;      // ScheduleDto from the server: the days from–to of the current view
     let draft = null;     // the shift being created or edited
     let drag = null;      // an ongoing timeline drag
-    let dialog = null;    // 'shift' | 'absence' (part of a day) | 'absence-days' | 'requests' | 'export' | null
+    let dialog = null;    // 'shift' | 'absence' (part of a day) | 'absence-days' | 'requests' | 'copy' | 'export' | null
+    let copyDraft = null; // the copy-week settings and its latest preview
     let absDraft = null;  // the whole-day absence being added or requested
     let reqView = null;   // { empId, focus }: whose requests the bell dialog shows
     let saving = false;
@@ -470,7 +471,7 @@
     }
 
     function close() {
-        dialog = null; draft = null; drag = null; absDraft = null; reqView = null;
+        dialog = null; draft = null; drag = null; absDraft = null; reqView = null; copyDraft = null;
         dlgRoot.innerHTML = '';
         document.body.classList.remove('dlg-open');
         if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
@@ -604,6 +605,7 @@
         else if (dialog === 'export') dlgRoot.innerHTML = exportDialogHtml();
         else if (dialog === 'absence-days') dlgRoot.innerHTML = daysDialogHtml();
         else if (dialog === 'requests') dlgRoot.innerHTML = requestsDialogHtml();
+        else if (dialog === 'copy') dlgRoot.innerHTML = copyDialogHtml();
         else { dlgRoot.innerHTML = ''; return; }
         document.body.classList.add('dlg-open');
         const box = dlgRoot.querySelector('.dlg'); if (box) box.scrollTop = scroll;
@@ -902,6 +904,136 @@
         count.setAttribute('aria-label', n + ' absence requests to review');
     }
 
+    // ---------- copy a week ----------
+    // Pick a week to copy from and one to copy to (and how many weeks to fill from there), who to include, and what to do
+    // with shifts already planned. The server works out a preview first, so the button says exactly what will happen.
+    const mondayOf = (iso) => addDays(iso, -((parseDate(iso).getUTCDay() + 6) % 7));
+    const weekText = (mon) => {
+        const a = parseDate(mon), b = parseDate(addDays(mon, 6));
+        const left = a.getUTCDate() + (a.getUTCMonth() === b.getUTCMonth() ? '' : ' ' + MONTHS[a.getUTCMonth()].slice(0, 3));
+        return 'Week ' + isoWeek(mon) + ' · ' + left + '–' + b.getUTCDate() + ' ' + MONTHS[b.getUTCMonth()].slice(0, 3);
+    };
+    const shortDay = (iso) => { const d = parseDate(iso); return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()].slice(0, 3); };
+    // "week 52" for one week, "21 Dec – 10 Jan (3 weeks)" for several, so a year boundary still reads clearly.
+    const targetText = (c) => c.weeks > 1 ? shortDay(c.to) + ' – ' + shortDay(addDays(c.to, 7 * c.weeks - 1)) + ' (' + c.weeks + ' weeks)' : 'week ' + isoWeek(c.to);
+    let previewSeq = 0;
+
+    function openCopy(from) {
+        if (!week) return;  // the schedule hasn't loaded yet
+        const to = mondayOf(VIEW === 'week' ? week.from : ANCHOR);
+        copyDraft = { from: addDays(to, -7), to, weeks: 1, people: week.employees.map((e) => e.id), replace: false,
+            preview: null, loading: true, error: '' };
+        returnFocus = from;
+        dialog = 'copy';
+        render({ focus: 'copy-title' });
+        refreshCopyPreview();
+    }
+
+    async function refreshCopyPreview() {
+        const seq = ++previewSeq;
+        copyDraft = { ...copyDraft, loading: true, error: '' };
+        try {
+            const p = await api('POST', '/schedule/copy', copyBody(true));
+            if (seq !== previewSeq || dialog !== 'copy') return;
+            copyDraft = { ...copyDraft, preview: p, loading: false };
+        } catch (e) {
+            if (seq !== previewSeq || dialog !== 'copy') return;
+            copyDraft = { ...copyDraft, preview: null, loading: false, error: e.message };
+        }
+        render();
+    }
+    const copyBody = (dryRun) => ({ from: copyDraft.from, to: copyDraft.to, weeks: copyDraft.weeks,
+        employeeIds: copyDraft.people, replace: copyDraft.replace, dryRun });
+
+    function copyDialogHtml() {
+        const c = copyDraft, p = c.preview;
+        const lastTo = addDays(c.to, 7 * c.weeks - 1);
+        const stepper = (which, label) => '<div class="fld"><span class="d-label" id="' + which + '-lbl">' + label + '</span>'
+            + '<div class="week-step" role="group" aria-labelledby="' + which + '-lbl">'
+            + '<button type="button" class="icon-btn" data-do="copy-step" data-which="' + which + '" data-n="-1" id="' + which + '-prev" aria-label="' + label + ': previous week">‹</button>'
+            + '<span class="week-step-txt">' + weekText(c[which]) + '</span>'
+            + '<button type="button" class="icon-btn" data-do="copy-step" data-which="' + which + '" data-n="1" id="' + which + '-next" aria-label="' + label + ': next week">›</button>'
+            + '</div></div>';
+        const repeat = '<label class="copy-repeat">Fill<select class="inp" id="copy-weeks">'
+            + [1, 2, 3, 4, 5, 6, 7, 8].map((n) => '<option value="' + n + '"' + (n === c.weeks ? ' selected' : '') + '>' + plural(n, 'week', 'weeks') + '</option>').join('')
+            + '</select><span class="muted">' + (c.weeks > 1 ? shortDay(c.to) + ' – ' + shortDay(lastTo) + ', each a copy of week ' + isoWeek(c.from) : 'starting with the week you copy to') + '</span></label>';
+        const people = '<fieldset class="copy-people"><legend class="d-label">Who</legend><div class="chips">'
+            + week.employees.map((e) => {
+                const on = c.people.includes(e.id);
+                return '<label class="chip check-chip' + (on ? ' is-on' : '') + '"><input type="checkbox" data-copy-emp="' + e.id + '" id="copy-emp-' + e.id + '"' + (on ? ' checked' : '') + '>'
+                    + '<span class="dot t-' + esc(e.tint) + '"></span>' + esc(e.name) + '</label>';
+            }).join('') + '</div></fieldset>';
+        const mode = '<fieldset class="copy-mode"><legend class="d-label">Shifts already planned in ' + (c.weeks > 1 ? 'those weeks' : 'that week') + '</legend>'
+            + '<label class="radio"><input type="radio" name="copy-mode" value="keep" id="copy-keep"' + (c.replace ? '' : ' checked') + '>Keep them — leave out copied shifts that would overlap</label>'
+            + '<label class="radio"><input type="radio" name="copy-mode" value="replace" id="copy-replace"' + (c.replace ? ' checked' : '') + '>Replace them for the people chosen</label></fieldset>';
+
+        let summary;
+        if (c.error) summary = '<div class="err" role="alert">' + ICON_ALERT + esc(c.error) + '</div>';
+        else if (!p) summary = '<div class="copy-sum muted" role="status">Working out what to copy…</div>';
+        else {
+            const shown = p.skipped.slice(0, 4);
+            summary = '<div class="copy-sum' + (c.loading ? ' is-loading' : '') + '" role="status" aria-live="polite">'
+                + '<div><strong>' + (p.copied ? 'Copies ' + plural(p.copied, 'shift', 'shifts') : 'Nothing to copy') + '</strong>'
+                + ' to ' + targetText(c) + '.</div>'
+                + (p.removed ? '<div class="warn">Removes ' + plural(p.removed, 'planned shift', 'planned shifts') + ' first.</div>' : '')
+                + (p.skipped.length ? '<div class="muted small">' + plural(p.skipped.length, 'shift is', 'shifts are') + ' left out:</div><ul class="copy-skip">'
+                    + shown.map((t) => '<li>' + esc(t) + '</li>').join('')
+                    + (p.skipped.length > shown.length ? '<li>and ' + (p.skipped.length - shown.length) + ' more</li>' : '') + '</ul>' : '')
+                + (!p.copied && !p.skipped.length ? '<div class="muted small">' + weekText(c.from).split(' · ')[0] + ' has no shifts for the people chosen.</div>' : '')
+                + '</div>';
+        }
+        const can = p && p.copied > 0 && !c.loading && !saving && !c.error;
+        return '<div class="overlay" data-do="backdrop"><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="copy-title">'
+            + '<div><h2 id="copy-title" tabindex="-1">Copy a week</h2><div class="muted">Reuse a week you\'ve already planned. Breaks come along.</div></div>'
+            + '<div class="copy-grid">' + stepper('from', 'Copy from') + '<div class="copy-arrow" aria-hidden="true">→</div>' + stepper('to', 'Copy to') + '</div>' + repeat
+            + people + mode + summary
+            + '<div class="d-actions"><button type="button" class="text-btn" data-do="close">Cancel</button>'
+            + '<button type="button" class="button" data-do="copy-run" id="copy-run"' + (can ? '' : ' disabled') + '>'
+            + (saving ? 'Copying…' : p && p.copied ? 'Copy ' + plural(p.copied, 'shift', 'shifts') : 'Copy') + '</button></div>'
+            + '</div></div>';
+    }
+
+    async function runCopy() {
+        if (saving) return;
+        saving = true; render();
+        try {
+            const r = await api('POST', '/schedule/copy', copyBody(false));
+            const to = copyDraft.to, target = targetText(copyDraft);
+            saving = false;
+            close();
+            const msg = 'Copied ' + plural(r.copied, 'shift', 'shifts') + ' to ' + target
+                + (r.removed ? ' · replaced ' + r.removed : '') + (r.skipped.length ? ' · ' + r.skipped.length + ' left out' : '');
+            if (inView(to) || (VIEW === 'month' && addDays(to, 6) <= week.to && to >= week.from)) { await load(); toast(msg); }
+            else {
+                // Show the week that was filled.
+                try { sessionStorage.setItem('qf-toast', msg); } catch (_) { /* private mode */ }
+                location.href = BASE + '/schedule?view=' + (VIEW === 'day' ? 'week' : VIEW) + '&date=' + to;
+            }
+        } catch (e) {
+            saving = false;
+            copyDraft = { ...copyDraft, error: e.message };
+            render();
+        }
+    }
+
+    const copyBtn = document.getElementById('open-copy');
+    if (copyBtn) copyBtn.addEventListener('click', () => openCopy(copyBtn));
+    try { const t = sessionStorage.getItem('qf-toast'); if (t) { sessionStorage.removeItem('qf-toast'); setTimeout(() => toast(t), 300); } } catch (_) { /* private mode */ }
+
+    dlgRoot.addEventListener('change', (ev) => {
+        if (dialog !== 'copy') return;
+        const t = ev.target;
+        if (t.dataset.copyEmp) {
+            const id = Number(t.dataset.copyEmp);
+            copyDraft = { ...copyDraft, people: t.checked ? [...copyDraft.people, id] : copyDraft.people.filter((x) => x !== id) };
+            render({ focus: t.id });
+            if (!copyDraft.people.length) { copyDraft = { ...copyDraft, preview: null, error: 'Choose at least one person' }; render({ focus: t.id }); return; }
+        } else if (t.id === 'copy-weeks') { copyDraft = { ...copyDraft, weeks: Number(t.value) }; render({ focus: t.id }); }
+        else if (t.name === 'copy-mode') { copyDraft = { ...copyDraft, replace: t.value === 'replace' }; render({ focus: t.id }); }
+        else return;
+        refreshCopyPreview();
+    });
+
     // ---------- whole-day absence dialog: a manager adds one, an employee asks for one ----------
     const fmtDay = (iso) => { const d = parseDate(iso); return DAY_NAMES[(d.getUTCDay() + 6) % 7] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()].slice(0, 3); };
     const fmtRange = (a, b) => a === b ? fmtDay(a) : fmtDay(a) + ' – ' + fmtDay(b);
@@ -1085,6 +1217,13 @@
         if (what === 'export') doExport();
         if (what === 'approve' || what === 'decline' || what === 'withdraw') await decideRequest(Number(btn.dataset.id), what);
         if (what === 'goto') goToRequest(Number(btn.dataset.id), btn.dataset.date);
+        if (what === 'copy-step') {
+            const k = btn.dataset.which;
+            copyDraft = { ...copyDraft, [k]: addDays(copyDraft[k], 7 * Number(btn.dataset.n)) };
+            render({ focus: btn.id });
+            refreshCopyPreview();
+        }
+        if (what === 'copy-run') await runCopy();
     });
 
     dlgRoot.addEventListener('input', (ev) => {
@@ -1331,7 +1470,7 @@
 
     // ---------- export ----------
     const exportBtn = document.getElementById('open-export');
-    if (exportBtn) exportBtn.addEventListener('click', () => { returnFocus = exportBtn; dialog = 'export'; render({ focus: 'export-from' }); });
+    if (exportBtn) exportBtn.addEventListener('click', () => { if (!week) return; returnFocus = exportBtn; dialog = 'export'; render({ focus: 'export-from' }); });
 
     function doExport() {
         const from = document.getElementById('export-from').value;

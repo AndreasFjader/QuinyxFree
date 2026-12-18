@@ -445,6 +445,126 @@ public class ScheduleService {
         return toDto(templateRepository.save(template));
     }
 
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH);
+    public static final int MAX_COPY_WEEKS = 8;
+
+    /**
+     * Copies a week's shifts, day for day, to another week and optionally the weeks after it. Breaks, titles and colours
+     * come along. A shift is left out when the person is away that day (approved absence) or when it would overlap a
+     * shift they already have; with replace, the shifts already planned for these people in the target weeks go first.
+     */
+    @Transactional
+    public CopyWeekResult copyWeek(AppUserPrincipal currentUser, CopyWeekRequest req) {
+        requireManager(currentUser);
+        Long org = currentUser.organizationId();
+        if (req.from() == null || req.to() == null) throw new IllegalArgumentException("Choose the week to copy from and the week to copy to");
+        int weeks = req.weeks() == null ? 1 : req.weeks();
+        if (weeks < 1 || weeks > MAX_COPY_WEEKS) throw new IllegalArgumentException("Copy to between 1 and " + MAX_COPY_WEEKS + " weeks");
+        LocalDate from = mondayOf(req.from()), to = mondayOf(req.to());
+        LocalDate lastTarget = to.plusWeeks(weeks).minusDays(1);
+        if (!from.isBefore(to) && !from.isAfter(lastTarget)) throw new IllegalArgumentException("Copy to weeks other than the one you copy from");
+
+        Set<Long> people = new HashSet<>();
+        Map<Long, String> names = new HashMap<>();
+        for (AppUser u : userService.listUsers(currentUser)) {
+            names.put(u.getId(), u.getFullName());
+            if (req.employeeIds() == null || req.employeeIds().contains(u.getId())) people.add(u.getId());
+        }
+        if (people.isEmpty()) throw new IllegalArgumentException("Choose at least one person");
+
+        List<Shift> source = shiftRepository.findByOrganizationIdAndDateBetweenOrderByDateAscStartAsc(org, from, from.plusDays(6))
+                .stream().filter(s -> people.contains(s.getEmployee().getId())).toList();
+
+        // Everything already planned around the target weeks (a day either side, for overnight shifts), and who is away.
+        List<Shift> existing = new ArrayList<>(shiftRepository.findByOrganizationIdAndDateBetweenOrderByDateAscStartAsc(
+                org, to.minusDays(1), lastTarget.plusDays(1)));
+        List<Shift> remove = req.replace()
+                ? existing.stream().filter(s -> people.contains(s.getEmployee().getId())
+                        && !s.getDate().isBefore(to) && !s.getDate().isAfter(lastTarget)).toList()
+                : List.of();
+        existing.removeAll(remove);
+        // Whole-day absences block the day; a part-day absence blocks only its hours.
+        Set<String> away = new HashSet<>();
+        Map<Long, List<Absence>> awayPart = new HashMap<>();
+        for (Absence a : absenceRepository.findByOrganizationIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+                org, AbsenceStatus.APPROVED, lastTarget.plusDays(1), to.minusDays(1))) {
+            if (a.isPartDay()) { awayPart.computeIfAbsent(a.getEmployee().getId(), k -> new ArrayList<>()).add(a); continue; }
+            for (LocalDate d = a.getStartDate(); !d.isAfter(a.getEndDate()); d = d.plusDays(1)) away.add(a.getEmployee().getId() + "@" + d);
+        }
+
+        // Planned spans per person, in minutes from a fixed day, so overnight shifts compare correctly.
+        Map<Long, List<long[]>> busy = new HashMap<>();
+        Map<Long, List<Shift>> busyShift = new HashMap<>();
+        for (Shift s : existing) {
+            busy.computeIfAbsent(s.getEmployee().getId(), k -> new ArrayList<>()).add(span(to, s.getDate(), s.getStart(), s.getEnd()));
+            busyShift.computeIfAbsent(s.getEmployee().getId(), k -> new ArrayList<>()).add(s);
+        }
+
+        List<Shift> create = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        for (int w = 0; w < weeks; w++) {
+            long shiftDays = ChronoUnit.DAYS.between(from, to.plusWeeks(w));
+            for (Shift s : source) {
+                Long who = s.getEmployee().getId();
+                LocalDate date = s.getDate().plusDays(shiftDays);
+                String name = names.get(who).split(" ")[0];
+                if (away.contains(who + "@" + date)) {
+                    skipped.add(name + " is away " + DAY.format(date) + " — " + s.getTitle() + " not copied");
+                    continue;
+                }
+                long[] mine = span(to, date, s.getStart(), s.getEnd());
+                Absence partly = awayPart.getOrDefault(who, List.of()).stream().filter(a -> {
+                    long[] ab = span(to, a.getStartDate(), a.getStartTime(), a.getEndTime());
+                    return mine[0] < ab[1] && ab[0] < mine[1];
+                }).findFirst().orElse(null);
+                if (partly != null) {
+                    skipped.add(name + " is away " + HM.format(partly.getStartTime()) + "–" + HM.format(partly.getEndTime()) + " on "
+                            + DAY.format(partly.getStartDate()) + " — " + s.getTitle() + " " + DAY.format(date) + " not copied");
+                    continue;
+                }
+                List<long[]> theirs = busy.computeIfAbsent(who, k -> new ArrayList<>());
+                int clash = -1;
+                for (int i = 0; i < theirs.size(); i++) if (mine[0] < theirs.get(i)[1] && theirs.get(i)[0] < mine[1]) { clash = i; break; }
+                if (clash >= 0) {
+                    Shift other = busyShift.get(who).get(clash);
+                    boolean same = other.getTitle().equals(s.getTitle()) && other.getStart().equals(s.getStart())
+                            && other.getEnd().equals(s.getEnd()) && other.getDate().equals(date);
+                    skipped.add(same
+                            ? name + " already has " + s.getTitle() + " " + HM.format(s.getStart()) + "–" + HM.format(s.getEnd()) + " on " + DAY.format(date)
+                            : name + " already works " + other.getTitle() + " " + HM.format(other.getStart()) + "–" + HM.format(other.getEnd())
+                                    + " on " + DAY.format(other.getDate()) + " — " + s.getTitle() + " " + DAY.format(date) + " not copied");
+                    continue;
+                }
+                Shift copy = new Shift();
+                copy.setOrganization(s.getOrganization());
+                copy.setEmployee(s.getEmployee());
+                copy.setDate(date);
+                copy.setStart(s.getStart());
+                copy.setEnd(s.getEnd());
+                copy.setTitle(s.getTitle());
+                copy.setTint(s.getTint());
+                copy.getBreaks().addAll(copy(s.getBreaks()));
+                create.add(copy);
+                theirs.add(mine);
+                busyShift.computeIfAbsent(who, k -> new ArrayList<>()).add(copy);
+            }
+        }
+
+        if (!req.dryRun()) {
+            shiftRepository.deleteAll(remove);
+            shiftRepository.flush();
+            shiftRepository.saveAll(create);
+        }
+        return new CopyWeekResult(create.size(), remove.size(), skipped, to);
+    }
+
+    /** A shift as [start, end) in minutes from midnight on base; overnight shifts end past the next midnight. */
+    private static long[] span(LocalDate base, LocalDate date, LocalTime start, LocalTime end) {
+        long off = ChronoUnit.DAYS.between(base, date) * 1440;
+        long s = off + start.toSecondOfDay() / 60;
+        return new long[]{s, off + end.toSecondOfDay() / 60 + (end.isAfter(start) ? 0 : 1440)};
+    }
+
     private static List<ShiftBreak> copy(List<ShiftBreak> breaks) {
         return breaks.stream().map(b -> new ShiftBreak(b.getStart(), b.getEnd())).toList();
     }

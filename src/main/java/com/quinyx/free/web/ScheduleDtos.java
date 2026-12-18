@@ -57,4 +57,15 @@ public final class ScheduleDtos {
                                    List<BreakDto> breaks) {}
 
     public record SaveShiftResponse(ShiftDto shift, TemplateDto template, boolean templateCreated) {}
+
+    /**
+     * Copy the shifts of one week (from, any day in it) to another (to), and optionally the weeks after it.
+     * replace: first remove the shifts already planned for these people in the target weeks.
+     * dryRun: only work out what would happen, for the dialog's preview.
+     */
+    public record CopyWeekRequest(LocalDate from, LocalDate to, Integer weeks, List<Long> employeeIds,
+                                  boolean replace, boolean dryRun) {}
+
+    /** What a copy did (or would do). skipped holds one plain sentence per shift left out. */
+    public record CopyWeekResult(int copied, int removed, List<String> skipped, LocalDate firstTarget) {}
 }
