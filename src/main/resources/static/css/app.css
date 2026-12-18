@@ -55,6 +55,9 @@ a:hover { color: #06666E; }
 .container { max-width: 960px; margin: 32px auto; padding: 0 20px; }
 .narrow { max-width: 520px; }
 .center { text-align: center; }
+/* Log-in and sign-up: the form sits straight on the page background, no frame. */
+.auth { padding: 12px 0 24px; }
+.auth h1 { margin-top: 0; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px; margin-bottom: 16px; }
 .muted { color: var(--muted); }
 .section-label { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 22px 0 10px; padding-top: 18px; border-top: 1px solid var(--border); }

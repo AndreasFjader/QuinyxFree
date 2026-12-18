@@ -4,7 +4,7 @@
 <body>
 <header th:replace="~{fragments/layout :: publicbar}"></header>
 <main class="container narrow">
-    <div class="card">
+    <div class="auth">
         <h1>Log in</h1>
         <div th:if="${param.error}" class="alert error">Wrong email or password.</div>
         <div th:if="${param.logout}" class="alert">You have been logged out.</div>
@@ -13,7 +13,7 @@
             <label>Password <input type="password" name="password" required></label>
             <button type="submit" class="block">Log in</button>
         </form>
-        <p class="muted">No account? <a th:href="@{/signup}">Sign up</a></p>
+        <p class="muted center">No account? <a th:href="@{/signup}">Sign up</a></p>
     </div>
 </main>
 </body>

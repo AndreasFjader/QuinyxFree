@@ -4,7 +4,7 @@
 <body>
 <header th:replace="~{fragments/layout :: publicbar}"></header>
 <main class="container narrow">
-    <div class="card">
+    <div class="auth">
         <h1>Create your account</h1>
         <p class="muted">Free forever. Your schedule is ready as soon as you're done.</p>
         <form th:action="@{/signup}" th:object="${form}" method="post" novalidate>
