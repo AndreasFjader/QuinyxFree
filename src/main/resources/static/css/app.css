@@ -440,3 +440,26 @@ label.radio input { accent-color: var(--primary); width: 16px; height: 16px; }
 label.copy-repeat { flex-direction: row; align-items: center; gap: 10px; margin: 0; font-size: 14px; font-weight: 700; color: var(--text); }
 label.copy-repeat select { width: auto; height: 36px; }
 label.copy-repeat .muted { font-weight: 600; font-size: 13px; }
+
+/* Rest rules in the shift dialog: too little rest shows as a red bar */
+.tl-rest { position: absolute; left: 0; right: 0; top: 6px; bottom: 16px; pointer-events: none; }
+.tl-gap, .wk-gap { position: absolute; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1.5px solid var(--danger); border-radius: 4px;
+  background: repeating-linear-gradient(135deg, rgba(179, 38, 30, .2) 0 4px, rgba(179, 38, 30, .06) 4px 8px); }
+.tl-gap { top: 9px; bottom: 9px; }
+/* Rest that carries on past the timeline's edge: open and fading on that side */
+.tl-gap.is-open-l { border-left: none; border-radius: 0 4px 4px 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px); mask-image: linear-gradient(90deg, transparent, #000 24px); }
+.tl-gap.is-open-r { border-right: none; border-radius: 4px 0 0 4px; -webkit-mask-image: linear-gradient(270deg, transparent, #000 24px); mask-image: linear-gradient(270deg, transparent, #000 24px); }
+.tl-gap span, .wk-gap span { font-size: 11px; font-weight: 800; color: var(--danger); background: #fff; padding: 0 4px; border-radius: 3px; white-space: nowrap; }
+.tl-tick.is-day { border-left: 1.5px solid #A2B5C3; }
+.tl-tick.is-day span { color: var(--text); }
+.wk-rest { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.wk-rest[hidden] { display: none; }
+.wk-track { position: relative; height: 46px; background: #F9FAFB; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.wk-day { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); }
+.wk-day:first-child { border-left: none; }
+.wk-day span { position: absolute; bottom: 2px; left: 4px; font-size: 10px; font-weight: 700; color: var(--subtle); white-space: nowrap; }
+.wk-work { position: absolute; top: 7px; height: 20px; border-radius: 4px; background: #A2B5C3; }
+.wk-work.is-mine { background: #00363F; }
+.wk-gap { top: 7px; height: 20px; }
+.rest-msgs { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.rest-msgs:empty { display: none; }

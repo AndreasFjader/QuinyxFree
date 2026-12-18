@@ -94,6 +94,7 @@
     // ---------- the grid ----------
     async function load() {
         week = await api('GET', '/schedule?from=' + root.dataset.from + '&to=' + root.dataset.to);
+        nearby = { key: null, shifts: null, loading: null };  // shifts may have changed: the dialog fetches the person's again
         if (VIEW === 'day') renderDay();
         else if (VIEW === 'month') renderMonth();
         else renderWeek();
@@ -479,6 +480,62 @@
         if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
     }
 
+    // ---------- rest rules (the server checks the same when saving) ----------
+    // The person's shifts a week either side of the dialog's date, fetched when the person or date changes.
+    let nearby = { key: null, shifts: null, loading: null };
+    const REST_DAY = 11 * 60, REST_WEEK = 35 * 60, WEEK = 7 * 1440;
+    const nearKey = (d) => d.empId + '|' + d.date;
+    const restText = (m) => Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+    // A minute counted from midnight on the dialog's date, as "Tue 19:00".
+    const dayAt = (m) => LONG_DAYS[(parseDate(addDays(draft.date, Math.floor(m / 1440))).getUTCDay() + 6) % 7].slice(0, 3) + ' ' + toT(m);
+    function ensureNear() {
+        if (!draft || draft.kind === 'absence' || !draft.empId || !draft.date) return;
+        const key = nearKey(draft);
+        if (nearby.key === key || nearby.loading === key) return;
+        nearby.loading = key;
+        api('GET', '/shifts/nearby?employeeId=' + draft.empId + '&date=' + draft.date).then((shifts) => {
+            if (nearby.loading !== key) return;
+            nearby = { key, shifts, loading: null };
+            if (!draft || dialog !== 'shift' || nearKey(draft) !== key || drag) return;
+            const a = document.activeElement;
+            // Don't redraw under a time or date field being typed in; its blur does the full redraw.
+            if (a && dlgRoot.contains(a) && a.tagName === 'INPUT' && (a.type === 'time' || a.type === 'date')) { pendingFull = true; lightRefresh(); }
+            else render({ focus: a && dlgRoot.contains(a) ? a.id : null });
+        }).catch(() => { if (nearby.loading === key) nearby.loading = null; });
+    }
+    // Rest problems for the draft shift at minutes [g.s, g.e) from midnight on its date: too little rest to the
+    // nearest shift on another day before or after it, and no 35-hour rest in a calendar week it touches.
+    function restIssues(g) {
+        const d = draft;
+        if (!d || d.kind === 'absence' || !d.date || nearby.key !== nearKey(d) || !nearby.shifts) return [];
+        const off = (iso) => Math.round((parseDate(iso) - parseDate(d.date)) / 86400000) * 1440;
+        const others = nearby.shifts.filter((x) => x.id !== d.id)
+            .map((x) => { const st = off(x.date) + mins(x.start); return { x, s: st, e: st + hrs(x.start, x.end) * 60 }; });
+        const out = [];
+        const otherDay = others.filter((o) => o.x.date !== d.date);
+        const before = otherDay.filter((o) => o.e <= g.s).sort((a, b) => b.e - a.e)[0];
+        if (before && g.s - before.e < REST_DAY) out.push({ side: 'before', o: before, from: before.e, to: g.s });
+        const after = otherDay.filter((o) => o.s >= g.e).sort((a, b) => a.s - b.s)[0];
+        if (after && after.s - g.e < REST_DAY) out.push({ side: 'after', o: after, from: g.e, to: after.s });
+        const dow = (parseDate(d.date).getUTCDay() + 6) % 7;
+        const firstW = -dow * 1440, lastW = dow === 6 && g.e > 1440 ? firstW + WEEK : firstW;
+        for (let W = firstW; W <= lastW; W += WEEK) {
+            const work = [{ s: g.s, e: g.e, mine: true }].concat(others.map((o) => ({ s: o.s, e: o.e, x: o.x })))
+                .map((w) => ({ ...w, s: Math.max(W, w.s), e: Math.min(W + WEEK, w.e) })).filter((w) => w.e > w.s).sort((a, b) => a.s - b.s);
+            let free = W, best = [W, W];
+            work.forEach((w) => { if (w.s - free > best[1] - best[0]) best = [free, w.s]; free = Math.max(free, w.e); });
+            if (W + WEEK - free > best[1] - best[0]) best = [free, W + WEEK];
+            if (best[1] - best[0] < REST_WEEK) out.push({ side: 'week', W, work, from: best[0], to: best[1], monday: addDays(d.date, W / 1440) });
+        }
+        return out;
+    }
+    function restMessage(r) {
+        const x = r.o && r.o.x, gap = restText(r.to - r.from);
+        if (r.side === 'before') return 'Only ' + gap + ' rest after ' + x.title + ' on ' + longDate(x.date) + ' (' + x.start + '–' + x.end + '). Needs at least 11 h.';
+        if (r.side === 'after') return 'Only ' + gap + ' rest before ' + x.title + ' on ' + longDate(x.date) + ' (' + x.start + '–' + x.end + '). Needs at least 11 h.';
+        return 'No 35-hour rest in week ' + isoWeek(r.monday) + '. The longest is ' + gap + ' (' + dayAt(r.from) + ' – ' + dayAt(r.to) + ').';
+    }
+
     // ---------- timeline maths (same as the mock) ----------
     function tlBase(d) {
         const s = mins(d.start); let e = mins(d.end); if (e <= s) e += 1440;
@@ -516,6 +573,12 @@
     }
     function axisOf(g) {
         const ax = tlAxis(g);
+        // A little room beside the shift for a red rest bar (2 hours, or less if the other shift is closer);
+        // the timeline stays on this shift rather than stretching to the other one.
+        restIssues(g).forEach((r) => {
+            if (r.side === 'before') ax[0] = Math.min(ax[0], Math.max(r.from, Math.floor(g.s / 60) * 60 - 120));
+            if (r.side === 'after') ax[1] = Math.max(ax[1], Math.min(r.to, Math.ceil(g.e / 60) * 60 + 120));
+        });
         ghostShifts().forEach((x) => {
             ax[0] = Math.min(ax[0], Math.max(0, Math.floor(x.r[0] / 60) * 60));
             ax[1] = Math.max(ax[1], Math.min(2880, Math.ceil(x.r[1] / 60) * 60));
@@ -571,9 +634,10 @@
         const recent = week.recentTemplateIds.map(tpl).filter(Boolean).slice(0, 4);
         const updatable = !!exact && !!d.start && !!d.end && d.start !== d.end && !breakErr
             && sig(exact.start, exact.end, exact.breaks || []) !== sig(d.start, d.end, d.breaks);
-        const tooLong = L > 12 * 60;  // the server checks the same; rest between shifts is checked when saving
-        return { q, exact, found, canCreate, breakRows, breakErr, breakTotal, overlap, sameDay, away, awayClash, awayLater, recent, updatable, tooLong, L,
-            canSave: !!q && !!d.start && !!d.end && d.start !== d.end && !breakErr && !!d.date && !overlap && !awayClash && !tooLong };
+        const tooLong = L > 12 * 60;  // the server checks the same
+        const rest = d.start && d.end && d.start !== d.end && d.date && !tooLong ? restIssues(tlBase(d)) : [];
+        return { q, exact, found, canCreate, breakRows, breakErr, breakTotal, overlap, sameDay, away, awayClash, awayLater, recent, updatable, tooLong, L, rest,
+            canSave: !!q && !!d.start && !!d.end && d.start !== d.end && !breakErr && !!d.date && !overlap && !awayClash && !tooLong && !rest.length };
     }
 
     function paidText(d, v) {
@@ -646,7 +710,7 @@
         const timeline = (d.start && d.end) ? '<div class="d-section">'
             + '<div class="tl-head"><span class="d-label">Drag to move · drag edges to change times</span><span class="tl-live" aria-live="polite"></span>'
             + '<button type="button" class="text-btn" data-do="add-break" id="add-break">' + ICON_PLUS + 'Add break</button></div>'
-            + '<div class="tl-track" data-track="1"><div class="tl-ticks"></div>'
+            + '<div class="tl-track" data-track="1"><div class="tl-ticks"></div><div class="tl-rest" aria-hidden="true"></div>'
             + '<div class="tl-box"><button type="button" class="tl-shift t-' + esc(d.tint || 'sage') + '" data-tl="shift" id="tl-shift"></button>'
             + '<button type="button" class="tl-h tl-h-l" role="slider" aria-label="Shift start" data-tl="shiftStart" id="tl-start"></button>'
             + '<button type="button" class="tl-h tl-h-r" role="slider" aria-label="Shift end" data-tl="shiftEnd" id="tl-end"></button>'
@@ -658,6 +722,7 @@
             }).join('')
             + '</div></div>'
             + '<div class="warn warn-i" id="cover-warn" role="status" hidden>' + ICON_WARN + '<span></span></div>'
+            + '<div class="wk-rest" hidden></div><div class="rest-msgs" role="status"></div>'
             + '</div>' : '';
 
         const listOpen = d.listOpen && (v.found.length > 0 || v.canCreate);
@@ -837,10 +902,19 @@
     function paintTimeline(g) {
         const track = dlgRoot.querySelector('[data-track]');
         if (!track) return;
-        const ax = axisOf(g), span = ax[1] - ax[0];
+        ensureNear();
+        // While dragging, the axis only grows, so the pointer stays over what it grabbed.
+        let ax = axisOf(g);
+        if (drag && drag.ax) { ax = [Math.min(ax[0], drag.ax[0]), Math.max(ax[1], drag.ax[1])]; drag.ax = ax; }
+        const span = ax[1] - ax[0];
         const pct = (v) => (Math.min(Math.max(v - ax[0], 0), span) / span * 100) + '%';
+        const crosses = ax[0] < 0 || ax[1] > 1440;
         let ticks = '';
-        for (let h = ax[0]; h <= ax[1]; h += 60) ticks += '<div class="tl-tick" style="left:' + ((h - ax[0]) / span * 100) + '%"><span>' + String((h / 60) % 24).padStart(2, '0') + '</span></div>';
+        for (let h = ax[0]; h <= ax[1]; h += 60) {
+            // Midnight shows the day's name when the axis runs into another day.
+            const label = crosses && h % 1440 === 0 ? dayAt(h).slice(0, 3) : String(((h / 60) % 24 + 24) % 24).padStart(2, '0');
+            ticks += '<div class="tl-tick' + (crosses && h % 1440 === 0 ? ' is-day' : '') + '" style="left:' + ((h - ax[0]) / span * 100) + '%"><span>' + label + '</span></div>';
+        }
         track.querySelector('.tl-ticks').innerHTML = ticks;
         const box = track.querySelector('.tl-box');
         box.style.left = pct(g.s);
@@ -874,9 +948,42 @@
             bb.querySelector('[data-tl="breakStart"]').setAttribute('aria-valuetext', toT(b.s));
             bb.querySelector('[data-tl="breakEnd"]').setAttribute('aria-valuetext', toT(b.e));
         });
-        if (!isAbs) paintCoverage(g);
+        if (!isAbs) { paintCoverage(g); paintRest(g, ax); }
         const live = dlgRoot.querySelector('.tl-live');
         if (live) live.textContent = drag ? toT(g.s) + '–' + toT(g.e) + g.breaks.filter((b) => b.e > b.s).map((b) => ' · break ' + toT(b.s) + '–' + toT(b.e)).join('') : '';
+    }
+
+    // Red bars for rest that's too short: on the timeline between this shift and the one before or after it,
+    // and on a strip of the whole week when there's no 35-hour rest in it.
+    function paintRest(g, ax) {
+        const issues = restIssues(g), span = ax[1] - ax[0];
+        const place = (a, b) => { const l = Math.max(a, ax[0]), r = Math.min(b, ax[1]); return r > l ? 'left:' + ((l - ax[0]) / span * 100) + '%;width:' + ((r - l) / span * 100) + '%' : null; };
+        const layer = dlgRoot.querySelector('.tl-rest');
+        if (layer) layer.innerHTML = issues.filter((r) => r.side !== 'week').map((r) => {
+            // The bar runs from the timeline's edge when the rest starts (or ends) beyond it.
+            const gap = place(r.from, r.to), open = r.side === 'before' ? r.from < ax[0] : r.to > ax[1];
+            return gap ? '<div class="tl-gap' + (open ? ' is-open-' + (r.side === 'before' ? 'l' : 'r') : '') + '" style="' + gap + '" title="' + esc(restMessage(r)) + '">'
+                + '<span>' + restText(r.to - r.from) + ' rest</span></div>' : '';
+        }).join('');
+        const wk = dlgRoot.querySelector('.wk-rest');
+        const w = issues.find((r) => r.side === 'week');
+        if (wk) {
+            wk.hidden = !w;
+            if (w) {
+                const at = (a, b) => 'left:' + ((a - w.W) / WEEK * 100) + '%;width:' + ((b - a) / WEEK * 100) + '%';
+                let days = '';
+                for (let i = 0; i < 7; i++) {
+                    const iso = addDays(w.monday, i);
+                    days += '<div class="wk-day" style="left:' + (i / 7 * 100) + '%;width:' + (100 / 7) + '%"><span>' + LONG_DAYS[i].slice(0, 3) + ' ' + parseDate(iso).getUTCDate() + '</span></div>';
+                }
+                wk.innerHTML = '<div class="d-label">Week ' + isoWeek(w.monday) + ' · longest rest ' + restText(w.to - w.from) + ', needs 35 h</div>'
+                    + '<div class="wk-track" aria-hidden="true">' + days
+                    + w.work.map((x) => '<div class="wk-work' + (x.mine ? ' is-mine' : '') + '" style="' + at(x.s, x.e) + '"></div>').join('')
+                    + '<div class="wk-gap" style="' + at(w.from, w.to) + '"><span>' + restText(w.to - w.from) + '</span></div></div>';
+            }
+        }
+        const msgs = dlgRoot.querySelector('.rest-msgs');
+        if (msgs) msgs.innerHTML = issues.map((r) => '<div class="err">' + ICON_ALERT + esc(restMessage(r)) + '</div>').join('');
     }
 
     function exportDialogHtml() {
@@ -1335,7 +1442,7 @@
         const track = el.closest('[data-track]');
         const base = tlBase(draft);
         const ax = axisOf(base);
-        drag = { desc: { kind: el.dataset.tl, id: el.dataset.bid }, x0: ev.clientX, ppm: track.getBoundingClientRect().width / (ax[1] - ax[0]), base, delta: 0, el };
+        drag = { desc: { kind: el.dataset.tl, id: el.dataset.bid }, x0: ev.clientX, ppm: track.getBoundingClientRect().width / (ax[1] - ax[0]), base, delta: 0, el, ax };
         track.classList.add('is-dragging');
     });
     dlgRoot.addEventListener('pointermove', (ev) => {

@@ -655,6 +655,16 @@ public class ScheduleService {
         return csv.toString();
     }
 
+    /** The person's shifts from 8 days before to 8 days after {@code date}: enough for both rest rules. */
+    public List<ShiftDto> nearby(AppUserPrincipal currentUser, Long employeeId, LocalDate date) {
+        requireManager(currentUser);
+        Long org = currentUser.organizationId();
+        AppUser employee = userRepository.findByIdAndOrganizationId(employeeId, org)
+                .orElseThrow(() -> new IllegalArgumentException("Choose someone in your organisation"));
+        return shiftRepository.findByOrganizationIdAndEmployeeIdAndDateBetween(org, employee.getId(), date.minusDays(8), date.plusDays(8))
+                .stream().map(ScheduleService::toDto).toList();
+    }
+
     /**
      * Rest rules for a shift at minutes [s, e) from midnight on {@code date}: 11 hours to any shift on another day,
      * and at least one unbroken 35-hour rest in each calendar week (Monday–Sunday) the shift touches.

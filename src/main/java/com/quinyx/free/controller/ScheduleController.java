@@ -91,6 +91,15 @@ public class ScheduleController {
         return scheduleService.range(currentUser, from, to);
     }
 
+    /** The person's shifts a week either side of a date, so the shift dialog can show rest between shifts. */
+    @GetMapping("/api/shifts/nearby")
+    @ResponseBody
+    public java.util.List<com.quinyx.free.web.ScheduleDtos.ShiftDto> nearby(@AuthenticationPrincipal AppUserPrincipal currentUser,
+                                         @RequestParam Long employeeId,
+                                         @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return scheduleService.nearby(currentUser, employeeId, date);
+    }
+
     @PostMapping("/api/shifts")
     @ResponseBody
     public SaveShiftResponse save(@AuthenticationPrincipal AppUserPrincipal currentUser, @RequestBody SaveShiftRequest req) {
