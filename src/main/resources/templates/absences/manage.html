@@ -20,8 +20,8 @@
                 <strong th:text="${a.employee.fullName}">Name</strong>
                 <div>
                     <span class="type-pill" th:classappend="'type-' + ${#strings.toLowerCase(a.type.name())}" th:text="${a.type.label}">Sick</span>
-                    <span th:text="${a.startDate == a.endDate} ? ${#temporals.format(a.startDate, 'EEE d MMM')} : ${#temporals.format(a.startDate, 'EEE d MMM')} + ' – ' + ${#temporals.format(a.endDate, 'EEE d MMM')}"></span>
-                    <span class="muted" th:text="'· ' + (${a.days} == 1 ? '1 day' : ${a.days} + ' days')"></span>
+                    <span th:text="${a.partDay or a.startDate == a.endDate} ? ${#temporals.format(a.startDate, 'EEE d MMM')} : ${#temporals.format(a.startDate, 'EEE d MMM')} + ' – ' + ${#temporals.format(a.endDate, 'EEE d MMM')}"></span>
+                    <span class="muted" th:text="'· ' + (${a.partDay} ? ${a.timeText} : (${a.days} == 1 ? '1 day' : ${a.days} + ' days'))"></span>
                 </div>
                 <p th:if="${a.comment}" class="absence-comment" th:text="${a.comment}"></p>
             </div>
@@ -63,7 +63,8 @@
                     <td th:text="${a.employee.fullName}"></td>
                     <td><span class="type-pill" th:classappend="'type-' + ${#strings.toLowerCase(a.type.name())}" th:text="${a.type.label}"></span></td>
                     <td>
-                        <span th:text="${a.startDate == a.endDate} ? ${#temporals.format(a.startDate, 'd MMM')} : ${#temporals.format(a.startDate, 'd MMM')} + ' – ' + ${#temporals.format(a.endDate, 'd MMM')}"></span>
+                        <span th:text="${a.partDay or a.startDate == a.endDate} ? ${#temporals.format(a.startDate, 'd MMM')} : ${#temporals.format(a.startDate, 'd MMM')} + ' – ' + ${#temporals.format(a.endDate, 'd MMM')}"></span>
+                        <span th:if="${a.partDay}" class="muted" th:text="'· ' + ${a.timeText}"></span>
                         <small th:if="${a.comment}" class="muted block-text" th:text="${a.comment}"></small>
                     </td>
                     <td><span class="status" th:classappend="'status-' + ${#strings.toLowerCase(a.status.name())}" th:text="${a.status.label}"></span></td>

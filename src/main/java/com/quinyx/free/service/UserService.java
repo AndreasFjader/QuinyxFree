@@ -140,7 +140,7 @@ public class UserService {
         if (user.getRole() == Role.MANAGER) {
             throw new AccessDeniedException("The manager cannot be removed");
         }
-        absenceRepository.deleteByEmployeeId(user.getId());
+        absenceRepository.deleteAll(absenceRepository.findByEmployeeId(user.getId()));
         shiftRepository.deleteAll(shiftRepository.findByEmployeeId(user.getId()));
         userRepository.delete(user);
     }

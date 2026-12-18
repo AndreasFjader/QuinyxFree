@@ -4,7 +4,6 @@ import com.quinyx.free.model.Absence;
 import com.quinyx.free.model.AbsenceStatus;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 import java.util.List;
@@ -32,7 +31,10 @@ public interface AbsenceRepository extends JpaRepository<Absence, Long> {
             + "group by a.employee.id")
     List<Object[]> countPendingByEmployee(Long organizationId);
 
-    @Modifying
-    @Query("delete from Absence a where a.employee.id = :employeeId")
-    void deleteByEmployeeId(Long employeeId);
+    /** Loaded, not bulk-deleted, so their absorbed work goes with them. */
+    List<Absence> findByEmployeeId(Long employeeId);
+
+    /** One employee's absences with this status that touch the period from–to. */
+    List<Absence> findByEmployeeIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+            Long employeeId, AbsenceStatus status, java.time.LocalDate to, java.time.LocalDate from);
 }

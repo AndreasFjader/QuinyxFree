@@ -59,8 +59,12 @@ public class ScheduleService {
         List<AbsenceDto> absences = new ArrayList<>();
         for (Absence a : absenceRepository.findByOrganizationIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
                 org, AbsenceStatus.APPROVED, to, from)) {
+            if (a.isPartDay()) {
+                if (!a.getStartDate().isBefore(from) && !a.getStartDate().isAfter(to)) absences.add(toDto(a, a.getStartDate()));
+                continue;
+            }
             for (LocalDate d = max(a.getStartDate(), from); !d.isAfter(min(a.getEndDate(), to)); d = d.plusDays(1)) {
-                absences.add(new AbsenceDto(a.getEmployee().getId(), d, a.getType().name(), a.getType().getLabel()));
+                absences.add(toDto(a, d));
             }
         }
 
@@ -115,6 +119,16 @@ public class ScheduleService {
             }
         }
 
+        for (Absence away : absenceRepository.findByEmployeeIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+                employee.getId(), AbsenceStatus.APPROVED, req.date().plusDays(1), req.date().minusDays(1))) {
+            if (!away.isPartDay()) continue;  // whole-day absences only warn in the dialog
+            long[] r = span(away.getStartDate(), away.getStartTime(), away.getEndTime(), req.date());
+            if (s < r[1] && r[0] < e) {
+                throw new IllegalArgumentException(employee.getFullName() + " is away " + describe(away, req.date())
+                        + ". Shifts can't overlap an absence.");
+            }
+        }
+
         boolean created = false;
         ShiftTemplate template = templateRepository.findFirstByOrganizationIdAndTitleIgnoreCase(org, title).orElse(null);
         if (template == null) {
@@ -141,6 +155,263 @@ public class ScheduleService {
         shift.getBreaks().addAll(breaks);
         shift = shiftRepository.save(shift);
         return new SaveShiftResponse(toDto(shift), toDto(template), created);
+    }
+
+    /**
+     * Adds an approved part-day absence from the schedule. Shift time it overlaps is absorbed into it: a shift it fully
+     * covers is removed, one it covers in part is shortened, or split in two when the absence falls in the middle.
+     * The absorbed time is kept on the absence, so being away from planned work stays distinct from plain time off.
+     */
+    @Transactional
+    public SaveAbsenceResponse addAbsence(AppUserPrincipal currentUser, SaveAbsenceRequest req) {
+        requireManager(currentUser);
+        Absence absence = new Absence();
+        absence.setOrganization(organizationRepository.getReferenceById(currentUser.organizationId()));
+        absence.setStatus(AbsenceStatus.APPROVED);
+        absence.setRequestedByName(currentUser.fullName());
+        return apply(currentUser, absence, req, 0);
+    }
+
+    /**
+     * Changes a part-day absence: the shift time it absorbed goes back first, then the new times absorb again. Saving it
+     * unchanged therefore leaves the schedule as it was.
+     */
+    @Transactional
+    public SaveAbsenceResponse updateAbsence(AppUserPrincipal currentUser, Long absenceId, SaveAbsenceRequest req) {
+        requireManager(currentUser);
+        Absence absence = editableAbsence(currentUser, absenceId);
+        int restored = restoreAbsorbed(absence);
+        return apply(currentUser, absence, req, restored);
+    }
+
+    /** Deletes a part-day absence and gives the shift time it absorbed back. Returns how many shifts got time back. */
+    @Transactional
+    public int deleteAbsence(AppUserPrincipal currentUser, Long absenceId) {
+        requireManager(currentUser);
+        Absence absence = editableAbsence(currentUser, absenceId);
+        int restored = restoreAbsorbed(absence);
+        absenceRepository.delete(absence);
+        return restored;
+    }
+
+    private Absence editableAbsence(AppUserPrincipal currentUser, Long absenceId) {
+        Absence absence = absenceRepository.findByIdAndOrganizationId(absenceId, currentUser.organizationId())
+                .orElseThrow(() -> new AccessDeniedException("Absence not found in your organisation"));
+        if (!absence.isPartDay() || absence.getStatus() != AbsenceStatus.APPROVED) {
+            throw new IllegalArgumentException("Only part-day absences added from the schedule can be changed here");
+        }
+        return absence;
+    }
+
+    /** Validates the request, fills in the absence and absorbs the shift time it covers. */
+    private SaveAbsenceResponse apply(AppUserPrincipal currentUser, Absence absence, SaveAbsenceRequest req, int restored) {
+        Long org = currentUser.organizationId();
+        AbsenceType type;
+        try {
+            type = AbsenceType.valueOf(req.type() == null ? "" : req.type());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Choose a reason");
+        }
+        if (req.date() == null) throw new IllegalArgumentException("Choose a date");
+        LocalTime start = time(req.start(), "start");
+        LocalTime end = time(req.end(), "end");
+        if (start.equals(end)) throw new IllegalArgumentException("The absence must end at a different time than it starts");
+        AppUser employee = userRepository.findByIdAndOrganizationId(req.employeeId(), org)
+                .orElseThrow(() -> new IllegalArgumentException("Choose someone in your organisation"));
+        LocalDate date = req.date();
+        long[] me = span(date, start, end, date);
+
+        for (Absence other : absenceRepository.findByEmployeeIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+                employee.getId(), AbsenceStatus.APPROVED, date.plusDays(1), date.minusDays(1))) {
+            if (other.getId().equals(absence.getId())) continue;
+            long[] r = other.isPartDay() ? span(other.getStartDate(), other.getStartTime(), other.getEndTime(), date)
+                    : new long[]{ChronoUnit.DAYS.between(date, other.getStartDate()) * 1440,
+                                 (ChronoUnit.DAYS.between(date, other.getEndDate()) + 1) * 1440};
+            if (me[0] < r[1] && r[0] < me[1]) {
+                throw new IllegalArgumentException(employee.getFullName() + " is already away " + describe(other, date)
+                        + ". Absences for the same person can't overlap.");
+            }
+        }
+
+        absence.setEmployee(employee);
+        absence.setType(type);
+        absence.setStartDate(date);
+        absence.setEndDate(end.isAfter(start) ? date : date.plusDays(1));
+        absence.setStartTime(start);
+        absence.setEndTime(end);
+        absence.setDecidedByName(currentUser.fullName());
+        absence.setDecidedAt(LocalDateTime.now());
+
+        int removed = 0, shortened = 0, split = 0;
+        List<Shift> shifts = new ArrayList<>(shiftRepository.findByOrganizationIdAndEmployeeIdAndDateBetween(
+                org, employee.getId(), date.minusDays(1), date.plusDays(1)));
+        shifts.sort(Comparator.comparing(Shift::getDate).thenComparing(Shift::getStart));
+        for (Shift shift : shifts) {
+            long[] sh = span(shift.getDate(), shift.getStart(), shift.getEnd(), date);
+            long cutFrom = Math.max(me[0], sh[0]), cutTo = Math.min(me[1], sh[1]);
+            if (cutFrom >= cutTo) continue;
+
+            List<long[]> breaks = absoluteBreaks(shift, sh[0]);
+            List<long[]> parts = new ArrayList<>();
+            if (sh[0] < cutFrom) parts.add(new long[]{sh[0], cutFrom});
+            if (cutTo < sh[1]) parts.add(new long[]{cutTo, sh[1]});
+
+            // A break stays with a remaining part only if it lies strictly inside it. The others leave the shift and
+            // are kept with the absorbed time, so deleting the absence can put them back.
+            int breakInside = 0;
+            List<String> leftBreaks = new ArrayList<>();
+            for (long[] b : breaks) {
+                breakInside += (int) Math.max(0, Math.min(b[1], cutTo) - Math.max(b[0], cutFrom));
+                if (parts.stream().noneMatch(p -> keeps(p, b))) leftBreaks.add(HM.format(clock(b[0])) + "-" + HM.format(clock(b[1])));
+            }
+            absence.getAbsorbedWork().add(new AbsorbedWork(shift.getDate(), shift.getTitle(), clock(cutFrom), clock(cutTo),
+                    breakInside, leftBreaks.isEmpty() ? null : String.join(",", leftBreaks)));
+
+            if (parts.isEmpty()) {
+                shiftRepository.delete(shift);
+                removed++;
+                continue;
+            }
+            reshape(shift, parts.get(0), breaks, date);
+            shiftRepository.save(shift);
+            if (parts.size() == 2) {
+                Shift rest = new Shift();
+                rest.setOrganization(shift.getOrganization());
+                rest.setEmployee(employee);
+                rest.setTitle(shift.getTitle());
+                rest.setTint(shift.getTint());
+                reshape(rest, parts.get(1), breaks, date);
+                shiftRepository.save(rest);
+                split++;
+            } else {
+                shortened++;
+            }
+        }
+        absence = absenceRepository.save(absence);
+        return new SaveAbsenceResponse(toDto(absence, date), removed, shortened, split, restored);
+    }
+
+    /**
+     * Puts the shift time an absence absorbed back on the schedule. Each piece rejoins the parts of the shift it was
+     * cut from (same title, touching it) or, if they are gone, comes back as a shift of its own, with its breaks.
+     * Returns the number of pieces put back.
+     */
+    private int restoreAbsorbed(Absence absence) {
+        LocalDate day = absence.getStartDate();
+        long[] me = span(day, absence.getStartTime(), absence.getEndTime(), day);
+        Long org = absence.getOrganization().getId();
+        AppUser employee = absence.getEmployee();
+        int restored = 0;
+        for (AbsorbedWork w : absence.getAbsorbedWork()) {
+            // The piece lies inside the absence, which fixes which day its clock times are on.
+            long s = w.getStart().toSecondOfDay() / 60;
+            if (s < me[0]) s += 1440;
+            long e = s + minutesBetween(w.getStart(), w.getEnd());
+
+            Shift left = null, right = null;
+            for (Shift x : shiftRepository.findByOrganizationIdAndEmployeeIdAndDateBetween(
+                    org, employee.getId(), day.minusDays(1), day.plusDays(2))) {
+                if (!x.getTitle().equals(w.getShiftTitle())) continue;
+                long[] r = span(x.getDate(), x.getStart(), x.getEnd(), day);
+                if (r[1] == s) left = x;
+                if (r[0] == e) right = x;
+            }
+            long from = left != null ? span(left.getDate(), left.getStart(), left.getEnd(), day)[0] : s;
+            long to = right != null ? span(right.getDate(), right.getStart(), right.getEnd(), day)[1] : e;
+            if (to - from >= 1440) to = from + 1439;  // can't happen for a shift that was whole, but stay valid
+
+            List<long[]> breaks = new ArrayList<>();
+            if (left != null) breaks.addAll(absoluteBreaks(left, from));
+            if (right != null) breaks.addAll(absoluteBreaks(right, span(right.getDate(), right.getStart(), right.getEnd(), day)[0]));
+            if (w.getBreaks() != null) {
+                for (String b : w.getBreaks().split(",")) {
+                    LocalTime bs = LocalTime.parse(b.substring(0, 5)), be = LocalTime.parse(b.substring(6, 11));
+                    long start = from + Math.floorMod(bs.toSecondOfDay() / 60 - from, 1440);
+                    breaks.add(new long[]{start, start + minutesBetween(bs, be)});
+                }
+            }
+
+            Shift target = left != null ? left : right != null ? right : new Shift();
+            if (left != null && right != null) shiftRepository.delete(right);
+            if (target.getId() == null) {
+                target.setOrganization(absence.getOrganization());
+                target.setEmployee(employee);
+                target.setTitle(w.getShiftTitle());
+                target.setTint(templateRepository.findFirstByOrganizationIdAndTitleIgnoreCase(org, w.getShiftTitle())
+                        .map(ShiftTemplate::getTint).orElse(ShiftTemplate.TINTS[0]));
+            }
+            target.setDate(day.plusDays(Math.floorDiv(from, 1440)));
+            target.setStart(clock(from));
+            target.setEnd(clock(to));
+            target.getBreaks().clear();
+            breaks.sort(Comparator.comparingLong(b -> b[0]));
+            long lastEnd = Long.MIN_VALUE;
+            for (long[] b : breaks) {
+                if (b[0] <= from || b[1] >= to || b[0] < lastEnd) continue;  // outside, at an edge, or overlapping
+                target.getBreaks().add(new ShiftBreak(clock(b[0]), clock(b[1])));
+                lastEnd = b[1];
+            }
+            shiftRepository.save(target);
+            restored++;
+        }
+        absence.getAbsorbedWork().clear();
+        return restored;
+    }
+
+    /** A shift's breaks as minutes on the same scale as {@code shiftStart}, the shift's start. */
+    private static List<long[]> absoluteBreaks(Shift shift, long shiftStart) {
+        List<long[]> out = new ArrayList<>();
+        for (ShiftBreak b : shift.getBreaks()) {
+            long bs = shiftStart + Math.floorMod(Duration.between(shift.getStart(), b.getStart()).toMinutes(), 1440);
+            long be = shiftStart + Math.floorMod(Duration.between(shift.getStart(), b.getEnd()).toMinutes(), 1440);
+            if (be <= bs) be += 1440;
+            out.add(new long[]{bs, be});
+        }
+        return out;
+    }
+
+    /** Whether a remaining part keeps a break: only one strictly inside it, so the shift doesn't start or end on a break. */
+    private static boolean keeps(long[] part, long[] b) {
+        return b[0] > part[0] && b[1] < part[1];
+    }
+
+    /** Gives a shift the times of one remaining part (minutes from midnight on {@code day}) and the breaks it keeps. */
+    private static void reshape(Shift shift, long[] part, List<long[]> breaks, LocalDate day) {
+        shift.setDate(day.plusDays(Math.floorDiv(part[0], 1440)));
+        shift.setStart(clock(part[0]));
+        shift.setEnd(clock(part[1]));
+        shift.getBreaks().clear();
+        for (long[] b : breaks) {
+            if (keeps(part, b)) shift.getBreaks().add(new ShiftBreak(clock(b[0]), clock(b[1])));
+        }
+    }
+
+    /** start–end on {@code date} as minutes from midnight on {@code frame}; an end at or before the start is the next day. */
+    private static long[] span(LocalDate date, LocalTime start, LocalTime end, LocalDate frame) {
+        long s = ChronoUnit.DAYS.between(frame, date) * 1440 + start.toSecondOfDay() / 60;
+        return new long[]{s, s + minutesBetween(start, end)};
+    }
+
+    private static LocalTime clock(long minutes) {
+        return LocalTime.ofSecondOfDay(Math.floorMod(minutes, 1440) * 60);
+    }
+
+    /** "(sickness) all day on 2026-12-17" or "(vacation) 10:00–12:00", for error messages. */
+    private static String describe(Absence a, LocalDate day) {
+        String reason = "(" + a.getType().getLabel().toLowerCase(Locale.ROOT) + ")";
+        if (!a.isPartDay()) {
+            return reason + (a.getStartDate().equals(a.getEndDate()) ? " on " + a.getStartDate()
+                    : " " + a.getStartDate() + " – " + a.getEndDate());
+        }
+        return reason + " " + HM.format(a.getStartTime()) + "–" + HM.format(a.getEndTime())
+                + (a.getStartDate().equals(day) ? "" : " on " + a.getStartDate());
+    }
+
+    private static AbsenceDto toDto(Absence a, LocalDate day) {
+        return new AbsenceDto(a.getId(), a.getEmployee().getId(), day, a.getType().name(), a.getType().getLabel(),
+                a.isPartDay() ? HM.format(a.getStartTime()) : null, a.isPartDay() ? HM.format(a.getEndTime()) : null,
+                a.getAbsorbedWork().stream().map(w -> new AbsorbedDto(w.getShiftDate(), w.getShiftTitle(),
+                        HM.format(w.getStart()), HM.format(w.getEnd()), w.getBreakMinutes())).toList());
     }
 
     /** Saves new times and breaks to a template, from the dialog's "Update template" button. Shifts already planned keep theirs. */
@@ -175,18 +446,23 @@ public class ScheduleService {
     /** The shifts from–to as CSV, one row per shift, for spreadsheets or payroll elsewhere. */
     @Transactional(readOnly = true)
     public String exportCsv(AppUserPrincipal currentUser, LocalDate from, LocalDate to) {
-        StringBuilder csv = new StringBuilder("Date,Weekday,Employee,Shift,Start,End,Break minutes,Paid hours\n");
+        StringBuilder csv = new StringBuilder("Date,Weekday,Employee,Shift,Start,End,Breaks,Paid hours\n");
         for (Shift s : shiftRepository.findByOrganizationIdAndDateBetweenOrderByDateAscStartAsc(
                 currentUser.organizationId(), from, to)) {
             long breakMin = s.getBreaks().stream().mapToLong(b -> minutesBetween(b.getStart(), b.getEnd())).sum();
             double paid = (minutesBetween(s.getStart(), s.getEnd()) - breakMin) / 60.0;
+            // When each break is, in order from the shift's start: "10:00-10:15; 12:00-12:30".
+            String breaks = s.getBreaks().stream()
+                    .sorted(Comparator.comparingLong(b -> Math.floorMod(Duration.between(s.getStart(), b.getStart()).toMinutes(), 1440)))
+                    .map(b -> HM.format(b.getStart()) + "-" + HM.format(b.getEnd()))
+                    .collect(java.util.stream.Collectors.joining("; "));
             csv.append(s.getDate()).append(',')
                     .append(s.getDate().getDayOfWeek().getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)).append(',')
                     .append(cell(s.getEmployee().getFullName())).append(',')
                     .append(cell(s.getTitle())).append(',')
                     .append(HM.format(s.getStart())).append(',')
                     .append(HM.format(s.getEnd())).append(',')
-                    .append(breakMin).append(',')
+                    .append(cell(breaks)).append(',')
                     .append(String.format(Locale.ROOT, "%.2f", paid)).append('\n');
         }
         return csv.toString();

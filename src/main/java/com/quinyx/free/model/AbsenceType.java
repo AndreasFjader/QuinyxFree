@@ -2,7 +2,7 @@ package com.quinyx.free.model;
 
 /** The fixed absence types in Quinyx Free. They can't be created or edited. */
 public enum AbsenceType {
-    SICK("Sick", false),
+    SICK("Sickness", false),
     VACATION("Vacation", false),
     OTHER("Other", true);
 

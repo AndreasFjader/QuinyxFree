@@ -20,7 +20,22 @@ public final class ScheduleDtos {
 
     public record EmployeeDto(Long id, String name, String initials, String role, String tint) {}
 
-    public record AbsenceDto(Long employeeId, LocalDate date, String type, String label) {}
+    /** Shift time an absence took over. */
+    public record AbsorbedDto(LocalDate date, String title, String start, String end, int breakMinutes) {}
+
+    /** One day of an absence. start and end are null for a whole-day absence; a part-day one has its times. */
+    public record AbsenceDto(Long id, Long employeeId, LocalDate date, String type, String label, String start, String end,
+                             List<AbsorbedDto> absorbed) {}
+
+    /** A part-day absence added from the schedule. type is SICK, VACATION or OTHER. */
+    public record SaveAbsenceRequest(Long employeeId, LocalDate date, String type, String start, String end) {}
+
+    /**
+     * What happened to the shifts the absence overlapped. When an absence is edited, the time it had absorbed goes back
+     * first: shiftsRestored counts those pieces.
+     */
+    public record SaveAbsenceResponse(AbsenceDto absence, int shiftsRemoved, int shiftsShortened, int shiftsSplit,
+                                      int shiftsRestored) {}
 
     /** Everything the schedule page needs for the days from–to (inclusive). */
     public record ScheduleDto(LocalDate from, LocalDate to, LocalDate today, boolean canEdit, List<EmployeeDto> employees,

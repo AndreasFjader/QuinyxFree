@@ -97,6 +97,26 @@ public class ScheduleController {
         return scheduleService.save(currentUser, req);
     }
 
+    @PostMapping("/api/absences")
+    @ResponseBody
+    public SaveAbsenceResponse addAbsence(@AuthenticationPrincipal AppUserPrincipal currentUser, @RequestBody SaveAbsenceRequest req) {
+        return scheduleService.addAbsence(currentUser, req);
+    }
+
+    @PutMapping("/api/absences/{id}")
+    @ResponseBody
+    public SaveAbsenceResponse updateAbsence(@AuthenticationPrincipal AppUserPrincipal currentUser, @PathVariable Long id,
+                                             @RequestBody SaveAbsenceRequest req) {
+        return scheduleService.updateAbsence(currentUser, id, req);
+    }
+
+    @DeleteMapping("/api/absences/{id}")
+    @ResponseBody
+    public Map<String, Object> deleteAbsence(@AuthenticationPrincipal AppUserPrincipal currentUser, @PathVariable Long id) {
+        int restored = scheduleService.deleteAbsence(currentUser, id);
+        return Map.of("deleted", id, "shiftsRestored", restored);
+    }
+
     @PutMapping("/api/templates/{id}")
     @ResponseBody
     public TemplateDto updateTemplate(@AuthenticationPrincipal AppUserPrincipal currentUser, @PathVariable Long id,

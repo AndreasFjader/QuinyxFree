@@ -19,8 +19,8 @@
     <div th:each="a : ${absences}" class="absence-item">
         <div class="absence-main">
             <span class="type-pill" th:classappend="'type-' + ${#strings.toLowerCase(a.type.name())}" th:text="${a.type.label}">Sick</span>
-            <strong th:text="${a.startDate == a.endDate} ? ${#temporals.format(a.startDate, 'EEE d MMM')} : ${#temporals.format(a.startDate, 'EEE d MMM')} + ' – ' + ${#temporals.format(a.endDate, 'EEE d MMM')}">Mon 14 Dec</strong>
-            <span class="muted" th:text="${a.days} == 1 ? '1 day' : ${a.days} + ' days'">1 day</span>
+            <strong th:text="${a.partDay or a.startDate == a.endDate} ? ${#temporals.format(a.startDate, 'EEE d MMM')} : ${#temporals.format(a.startDate, 'EEE d MMM')} + ' – ' + ${#temporals.format(a.endDate, 'EEE d MMM')}">Mon 14 Dec</strong>
+            <span class="muted" th:text="${a.partDay} ? ${a.timeText} : (${a.days} == 1 ? '1 day' : ${a.days} + ' days')">1 day</span>
         </div>
         <p th:if="${a.comment}" class="absence-comment" th:text="${a.comment}"></p>
         <div class="absence-foot">

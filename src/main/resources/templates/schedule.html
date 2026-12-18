@@ -35,7 +35,7 @@
                th:attr="aria-current=${v == view} ? 'page' : null">Week</a>
         </nav>
         <div class="spacer"></div>
-        <span class="muted hint" sec:authorize="hasAnyRole('MANAGER','ADMIN')">Click an empty slot to add a shift</span>
+        <span class="muted hint" sec:authorize="hasAnyRole('MANAGER','ADMIN')">Click + to add a shift or an absence</span>
     </div>
 
     <div class="grid-wrap" id="grid" aria-live="polite"><p class="muted grid-loading">Loading the schedule…</p></div>

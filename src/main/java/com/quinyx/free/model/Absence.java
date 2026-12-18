@@ -7,9 +7,16 @@ import lombok.Setter;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 
-/** A whole-day absence for one employee, requested by them or added by a manager. */
+/**
+ * An absence for one employee, requested by them or added by a manager. Usually whole days (startDate–endDate);
+ * one added from the schedule can be part of a day instead: startTime–endTime on startDate, where an end at or before
+ * the start means it ends the next day.
+ */
 @Entity
 @Table(name = "absences", indexes = {
         @Index(name = "idx_absences_org_status", columnList = "organization_id,status"),
@@ -41,6 +48,17 @@ public class Absence {
     @Column(nullable = false)
     private LocalDate endDate;
 
+    /** Both set for a part-day absence; both null for whole days. */
+    private LocalTime startTime;
+
+    private LocalTime endTime;
+
+    /** Shift time this absence took over when it was added. */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "absence_absorbed_work", joinColumns = @JoinColumn(name = "absence_id"))
+    @OrderColumn(name = "position")
+    private List<AbsorbedWork> absorbedWork = new ArrayList<>();
+
     @Column(length = 500)
     private String comment;
 
@@ -62,6 +80,15 @@ public class Absence {
 
     public long getDays() {
         return ChronoUnit.DAYS.between(startDate, endDate) + 1;
+    }
+
+    public boolean isPartDay() {
+        return startTime != null && endTime != null;
+    }
+
+    /** "10:00–12:00" for a part-day absence, otherwise null. */
+    public String getTimeText() {
+        return isPartDay() ? startTime + "–" + endTime : null;
     }
 
     public boolean isPending() {
