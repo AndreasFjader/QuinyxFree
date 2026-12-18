@@ -257,7 +257,9 @@ button:disabled, button:disabled:hover { background: #A2B5C3; border-color: #A2B
 
 /* Timeline in the shift dialog */
 .tl-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 12px; min-height: 32px; }
-.tl-live { font-weight: 800; color: #00363F; white-space: nowrap; margin-left: auto; }
+/* The times while dragging are for screen readers only: shown, they made the header grow and the dialog jump. */
+.tl-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.tl-head .text-btn { margin-left: auto; }
 .tl-head .text-btn { height: 32px; font-size: 13px; padding: 0 4px; }
 .tl-track { position: relative; height: 60px; background: #F9FAFB; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; user-select: none; touch-action: none; }
 .tl-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); }
@@ -471,3 +473,12 @@ label.copy-repeat .muted { font-weight: 600; font-size: 13px; }
 .wk-gap { top: 7px; height: 20px; }
 .rest-msgs { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .rest-msgs:empty { display: none; }
+
+/* Measuring lines under the shift: work time between its start, each break and its end. */
+.tl-meas { position: absolute; left: 0; right: 0; top: 47px; height: 16px; pointer-events: none; }
+.tl-track.has-meas { height: 82px; }
+.tl-track.has-meas .tl-box, .tl-track.has-meas .tl-rest { bottom: 38px; }
+.tl-seg { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; border-left: 1.5px solid #6B7F8C; border-right: 1.5px solid #6B7F8C; }
+.tl-seg::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid #6B7F8C; }
+.tl-seg span { position: relative; flex: none; padding: 0 3px; border-radius: 3px; background: #F9FAFB; font-size: 10px; font-weight: 800; color: #32424E; white-space: nowrap; }
+.tl-seg.is-tight span { visibility: hidden; }

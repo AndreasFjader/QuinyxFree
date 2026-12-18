@@ -713,7 +713,8 @@
         const timeline = (d.start && d.end) ? '<div class="d-section">'
             + '<div class="tl-head"><span class="d-label">Drag to move · drag edges to change times</span><span class="tl-live" aria-live="polite"></span>'
             + '<button type="button" class="text-btn" data-do="add-break" id="add-break">' + ICON_PLUS + 'Add break</button></div>'
-            + '<div class="tl-track" data-track="1"><div class="tl-ticks"></div><div class="tl-rest" aria-hidden="true"></div>'
+            + '<div class="tl-track' + (d.breaks.some((b) => b.start && b.end) ? ' has-meas' : '') + '" data-track="1"><div class="tl-ticks"></div><div class="tl-rest" aria-hidden="true"></div>'
+            + '<div class="tl-meas" aria-hidden="true"></div>'
             + '<div class="tl-box"><button type="button" class="tl-shift t-' + esc(d.tint || 'sage') + '" data-tl="shift" id="tl-shift"></button>'
             + '<button type="button" class="tl-h tl-h-l" role="slider" aria-label="Shift start" data-tl="shiftStart" id="tl-start"></button>'
             + '<button type="button" class="tl-h tl-h-r" role="slider" aria-label="Shift end" data-tl="shiftEnd" id="tl-end"></button>'
@@ -951,9 +952,40 @@
             bb.querySelector('[data-tl="breakStart"]').setAttribute('aria-valuetext', toT(b.s));
             bb.querySelector('[data-tl="breakEnd"]').setAttribute('aria-valuetext', toT(b.e));
         });
-        if (!isAbs) { paintCoverage(g); paintRest(g, ax); }
+        if (!isAbs) { paintCoverage(g); paintRest(g, ax); paintMeasures(g, ax); }
         const live = dlgRoot.querySelector('.tl-live');
         if (live) live.textContent = drag ? toT(g.s) + '–' + toT(g.e) + g.breaks.filter((b) => b.e > b.s).map((b) => ' · break ' + toT(b.s) + '–' + toT(b.e)).join('') : '';
+    }
+
+    // Lines under the shift measuring the work between its start, each break and its end, e.g. "2h 0min".
+    function paintMeasures(g, ax) {
+        const layer = dlgRoot.querySelector('.tl-meas');
+        if (!layer) return;
+        const brks = g.breaks.filter((b) => b.e > b.s && b.s >= g.s && b.e <= g.e).sort((a, b) => a.s - b.s);
+        layer.parentElement.classList.toggle('has-meas', brks.length > 0);
+        if (!brks.length) { layer.innerHTML = ''; return; }
+        const pts = [g.s];
+        brks.forEach((b) => pts.push(b.s, b.e));
+        pts.push(g.e);
+        const span = ax[1] - ax[0];
+        let html = '';
+        for (let i = 0; i < pts.length; i += 2) {
+            const a = pts[i], b = pts[i + 1], m = b - a;
+            if (m <= 0) continue;
+            const text = (m >= 60 ? Math.floor(m / 60) + 'h ' : '') + (m % 60) + 'min';
+            html += '<div class="tl-seg" style="left:' + ((a - ax[0]) / span * 100) + '%;width:' + (m / span * 100) + '%" title="' + text + '"><span>' + text + '</span></div>';
+        }
+        layer.innerHTML = html;
+        // A label wider than its line sticks out past it; it is hidden only if it would run into the previous label or
+        // off the timeline. The time is still in the line's tooltip.
+        const box = layer.getBoundingClientRect();
+        let lastRight = box.left;
+        layer.querySelectorAll('.tl-seg').forEach((seg) => {
+            const r = seg.firstChild.getBoundingClientRect();
+            const hide = r.left < lastRight + 3 || r.right > box.right;
+            seg.classList.toggle('is-tight', hide);
+            if (!hide) lastRight = r.right;
+        });
     }
 
     // Red bars for rest that's too short: on the timeline between this shift and the one before or after it,
