@@ -20,7 +20,7 @@
                 <span class="name-cell">
                     <span th:text="${u.fullName}">Name</span>
                     <a th:if="${pendingByEmployee.containsKey(u.id)}" class="notify"
-                       th:href="@{/absences} + '#pending'"
+                       th:href="@{/schedule}"
                        th:title="${pendingByEmployee.get(u.id)} == 1 ? '1 absence request to review' : ${pendingByEmployee.get(u.id)} + ' absence requests to review'">
                         <span class="notify-dot" aria-hidden="true"></span>
                         <span th:text="${pendingByEmployee.get(u.id)} == 1 ? '1 absence request' : ${pendingByEmployee.get(u.id)} + ' absence requests'">1 absence request</span>

@@ -12,6 +12,8 @@
     const VIEW = root.dataset.view;      // 'day' | 'week' | 'month'
     const ANCHOR = root.dataset.date;    // the day the view was opened on
     const BASE = root.dataset.api.replace(/\/api$/, '');
+    const ME = Number(root.dataset.me);   // the signed-in person
+    const FLASH = Number(new URLSearchParams(location.search).get('req')) || null;  // a request to point out after "Go to date"
 
     const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const LONG_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -20,7 +22,9 @@
     let week = null;      // ScheduleDto from the server: the days from–to of the current view
     let draft = null;     // the shift being created or edited
     let drag = null;      // an ongoing timeline drag
-    let dialog = null;    // 'shift' | 'absence' | 'export' | null
+    let dialog = null;    // 'shift' | 'absence' (part of a day) | 'absence-days' | 'requests' | 'export' | null
+    let absDraft = null;  // the whole-day absence being added or requested
+    let reqView = null;   // { empId, focus }: whose requests the bell dialog shows
     let saving = false;
 
     // ---------- small helpers ----------
@@ -61,6 +65,11 @@
         return [s, s + hrs(it.start, it.end) * 60];
     };
     const absorbedText = (a) => (a.absorbed || []).map((w) => w.title + ' ' + w.start + '–' + w.end).join(', ');
+    // Managers add shifts and absences anywhere; an employee only asks for time off in their own row.
+    const canAdd = (empId) => week.canEdit || empId === ME;
+    const requestsOf = (empId) => week.requests.filter((r) => r.employeeId === empId);
+    const canSeeRequest = (empId) => week.canEdit || empId === ME;
+    const addLabel = (e, when) => (week.canEdit ? 'Add a shift or an absence for ' + e.name : 'Ask for time off') + ' on ' + when;
 
     async function api(method, path, body) {
         const headers = { 'Accept': 'application/json' };
@@ -87,6 +96,9 @@
         if (VIEW === 'day') renderDay();
         else if (VIEW === 'month') renderMonth();
         else renderWeek();
+        syncSideCount();
+        const flash = FLASH && gridEl.querySelector('.is-flash');
+        if (flash && !load.pointed) { load.pointed = true; flash.scrollIntoView({ block: 'center', inline: 'center' }); }
     }
 
     function setHeading(label, sub) {
@@ -98,12 +110,27 @@
         ? '<div class="g-foot"><a class="add-emp" href="' + BASE + '/users/new"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add employee</a></div>'
         : '';
 
-    const empCell = (e, hours, extra) => '<div class="g-emp"><div class="avatar t-' + e.tint + '">' + esc(e.initials) + '</div><div>'
+    const ICON_BELL = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg>';
+    // A bell on the row of someone with requests waiting: managers handle them, the person sees their own.
+    const bell = (e) => {
+        const n = canSeeRequest(e.id) ? requestsOf(e.id).length : 0;
+        if (!n) return '';
+        const what = n === 1 ? '1 absence request' : n + ' absence requests';
+        return '<button type="button" class="bell" data-action="requests" data-emp="' + e.id + '" aria-haspopup="dialog" title="' + what + '" aria-label="'
+            + esc(what + (week.canEdit ? ' from ' + e.name + ' to review' : ' waiting for approval')) + '">' + ICON_BELL + '<span class="bell-n">' + n + '</span></button>';
+    };
+    const empCell = (e, hours, extra) => '<div class="g-emp"><div class="avatar t-' + e.tint + '">' + esc(e.initials) + '</div><div class="g-who">'
         + '<div class="g-name">' + esc(e.name) + '</div><div class="g-meta">' + esc(e.role) + ' · ' + Math.round(hours) + ' h</div>'
-        + (extra || '') + '</div></div>';
+        + (extra || '') + '</div>' + bell(e) + '</div>';
 
-    const absChip = (a, who) => '<span class="abs-chip type-' + a.type.toLowerCase() + '"' + (who ? ' title="' + esc(who + ' · ' + a.label) + '"' : '') + '>'
-        + (who ? esc(who.split(' ')[0]) + ' · ' : '') + esc(a.label) + '</span>';
+    const absChip = (a, who) => {
+        const text = (who ? esc(who.split(' ')[0]) + ' · ' : '') + esc(a.label) + (a.pending ? ' · requested' : '');
+        const cls = 'abs-chip type-' + a.type.toLowerCase() + (a.pending ? ' is-pending' : '') + (a.pending && a.id === FLASH ? ' is-flash' : '');
+        const title = (who ? who + ' · ' : '') + a.label + (a.pending ? ', waiting for approval' : '');
+        return a.pending
+            ? '<button type="button" class="' + cls + '" data-action="request" data-id="' + a.id + '" data-emp="' + a.employeeId + '" aria-haspopup="dialog" title="' + esc(title) + '">' + text + '</button>'
+            : '<span class="' + cls + '" title="' + esc(title) + '">' + text + '</span>';
+    };
 
     // ---------- day view: one timeline row per employee ----------
     function renderDay() {
@@ -132,8 +159,8 @@
             let track = lines;
             let h = 0;
             // Behind the bars: click any free space in the row to add a shift.
-            if (week.canEdit) {
-                track += '<button type="button" class="add d-add' + (items.length ? ' is-behind' : '') + '" data-action="add" data-emp="' + e.id + '" data-date="' + day + '" aria-haspopup="menu" aria-expanded="false" aria-label="Add shift or absence for ' + esc(e.name) + ' on ' + longDate(day) + '">+</button>';
+            if (canAdd(e.id)) {
+                track += '<button type="button" class="add d-add' + (items.length ? ' is-behind' : '') + '" data-action="add" data-emp="' + e.id + '" data-date="' + day + '" aria-haspopup="menu" aria-label="' + esc(addLabel(e, longDate(day))) + '">+</button>';
             }
             items.forEach((it, lane) => {
                 if (it.away) {
@@ -206,7 +233,9 @@
                         : '<div class="m-shift t-' + esc(s.tint) + '" title="' + esc(label) + '">' + body + '</div>';
                 }));
             const more = items.length > MONTH_ITEMS ? '<a class="m-more" href="' + dayLink(d) + '">+' + (items.length - MONTH_ITEMS) + ' more</a>' : '';
-            const add = week.canEdit && firstEmp ? '<button type="button" class="m-add" data-action="add" data-emp="' + firstEmp.id + '" data-date="' + d + '" aria-haspopup="menu" aria-expanded="false" aria-label="Add shift or absence on ' + longDate(d) + '">+</button>' : '';
+            const forEmp = week.canEdit ? firstEmp : emp(ME);
+            const add = forEmp && canAdd(forEmp.id) ? '<button type="button" class="m-add" data-action="add" data-emp="' + forEmp.id + '" data-date="' + d + '" aria-haspopup="menu" aria-label="'
+                + esc(week.canEdit ? 'Add a shift or an absence on ' + longDate(d) : 'Ask for time off on ' + longDate(d)) + '">+</button>' : '';
             cells += '<div class="m-cell' + (inMonth ? '' : ' is-out') + (d === week.today ? ' today' : '') + '">'
                 + '<div class="m-top"><a class="m-num' + (d === week.today ? ' is-today' : '') + '" href="' + dayLink(d) + '" aria-label="Open ' + longDate(d) + ' in the day view">' + dt.getUTCDate() + '</a>' + add + '</div>'
                 + items.slice(0, MONTH_ITEMS).join('') + more + '</div>';
@@ -233,7 +262,8 @@
             let h = 0;
             const cells = days.map((d, i) => {
                 const list = shiftsOn(e.id, d);
-                let inner = wholeAbsOn(e.id, d).map((a) => '<span class="abs-chip type-' + a.type.toLowerCase() + '">' + esc(a.label) + '</span>').join('');
+                const whole = wholeAbsOn(e.id, d);
+                let inner = whole.map((a) => absChip(a)).join('');
                 // Shifts and part-day absences, earliest start first.
                 const items = list.map((x) => ({ x })).concat(timedAbsOn(e.id, d).map((x) => ({ x, away: true }))).sort((p, q) => byStart(p.x, q.x));
                 items.forEach((it) => {
@@ -257,9 +287,9 @@
                         ? '<button type="button" class="shift t-' + esc(sh.tint) + '" data-action="edit" data-id="' + sh.id + '" aria-haspopup="dialog" aria-label="Edit ' + esc(label) + '">' + body + '</button>'
                         : '<div class="shift is-static t-' + esc(sh.tint) + '" aria-label="' + esc(label) + '">' + body + '</div>';
                 });
-                if (week.canEdit) {
-                    // A big "+" in an empty cell; a slim one under the shifts otherwise.
-                    inner += '<button type="button" class="add' + (items.length ? ' add-more' : '') + '" data-action="add" data-emp="' + e.id + '" data-date="' + d + '" aria-haspopup="menu" aria-expanded="false" aria-label="Add shift or absence for ' + esc(e.name) + ' on ' + DAY_NAMES[i] + ' ' + parseDate(d).getUTCDate() + '">+</button>';
+                if (canAdd(e.id)) {
+                    // A big "+" in an empty cell; a slim one under the shifts or absences otherwise.
+                    inner += '<button type="button" class="add' + (items.length || whole.length ? ' add-more' : '') + '" data-action="add" data-emp="' + e.id + '" data-date="' + d + '" aria-haspopup="menu" aria-label="' + esc(addLabel(e, DAY_NAMES[i] + ' ' + parseDate(d).getUTCDate())) + '">+</button>';
                 }
                 return '<div class="cell' + (items.length > 1 ? ' is-stacked' : '') + (d === week.today ? ' today' : '') + '">' + inner + '</div>';
             }).join('');
@@ -280,68 +310,86 @@
     gridEl.addEventListener('click', (ev) => {
         const btn = ev.target.closest('[data-action]');
         if (!btn) return;
-        if (btn.dataset.action === 'add') openAddMenu(btn, ev);
+        if (btn.dataset.action === 'add') showAddMenu(btn, ev.clientX, ev.clientY, true);
         if (btn.dataset.action === 'edit') openEdit(Number(btn.dataset.id), btn);
         if (btn.dataset.action === 'edit-absence') openEditAbsence(Number(btn.dataset.id), btn);
+        if (btn.dataset.action === 'requests') openRequests(Number(btn.dataset.emp), null, btn);
+        if (btn.dataset.action === 'request') openRequests(Number(btn.dataset.emp), Number(btn.dataset.id), btn);
     });
 
-    // ---------- the "+" menu: add a shift or an absence ----------
-    let addMenu = null;  // { el, btn, empId, date }
-    function openAddMenu(btn, ev) {
-        const again = addMenu && addMenu.btn === btn;
-        closeAddMenu(false);
-        if (again) return;
-        const el = document.createElement('div');
-        el.className = 'add-menu';
-        el.setAttribute('role', 'menu');
-        el.setAttribute('aria-label', 'Add');
-        el.innerHTML = '<button type="button" role="menuitem" data-add="shift">' + ICON_CLOCK + 'Shift</button>'
-            + '<button type="button" role="menuitem" data-add="absence">' + ICON_AWAY + 'Absence</button>';
-        document.body.appendChild(el);
-        // Under the "+" (or where the row was clicked, for the day view's full-width button), kept on screen.
-        const r = btn.getBoundingClientRect();
-        const byPointer = ev && ev.detail > 0 && r.width > 120;
-        const x = byPointer ? ev.clientX : r.left + r.width / 2;
-        const y = byPointer ? ev.clientY + 6 : r.bottom + 4;
-        const w = el.offsetWidth, h = el.offsetHeight;
-        el.style.left = Math.max(8, Math.min(x - w / 2, window.innerWidth - w - 8)) + 'px';
-        el.style.top = (y + h > window.innerHeight - 8 ? Math.max(8, (byPointer ? ev.clientY : r.top) - h - 4) : y) + 'px';
-        btn.setAttribute('aria-expanded', 'true');
-        addMenu = { el, btn, empId: Number(btn.dataset.emp), date: btn.dataset.date };
-        el.querySelector('button').focus();
-    }
-    function closeAddMenu(refocus) {
-        if (!addMenu) return;
-        const m = addMenu;
-        addMenu = null;
-        m.el.remove();
-        m.btn.setAttribute('aria-expanded', 'false');
-        if (refocus && document.contains(m.btn)) m.btn.focus();
-    }
-    document.addEventListener('click', (ev) => {
-        if (!addMenu) return;
-        const item = ev.target.closest('.add-menu [data-add]');
-        if (item) {
-            const m = addMenu;
-            closeAddMenu(false);
-            if (item.dataset.add === 'absence') openNewAbsence(m.empId, m.date, m.btn);
-            else openNew(m.empId, m.date, m.btn);
-            return;
+    // ---------- the "+" menu: Shift or Absence ----------
+    // Opens on hover; a click or tap (and Enter or Space) opens it too and moves focus into it.
+    const ICON_CLOCK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>';
+    const ICON_AWAY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><path d="M16 2v4M8 2v4M3 10h18M9.5 14.5l5 5M14.5 14.5l-5 5"></path></svg>';
+    const addMenu = document.createElement('div');
+    addMenu.className = 'add-menu';
+    addMenu.setAttribute('role', 'menu');
+    addMenu.hidden = true;
+    document.body.appendChild(addMenu);
+    let menuFor = null, menuTimer = null;
+
+    function showAddMenu(btn, x, y, focus) {
+        clearTimeout(menuTimer);
+        if (menuFor !== btn) {
+            menuFor = btn;
+            addMenu.setAttribute('aria-label', btn.getAttribute('aria-label'));
+            addMenu.innerHTML = (week.canEdit ? '<button type="button" role="menuitem" data-add="shift">' + ICON_CLOCK + 'Shift</button>' : '')
+                + '<button type="button" role="menuitem" data-add="absence">' + ICON_AWAY + (week.canEdit ? 'Absence' : 'Ask for time off') + '</button>';
+            addMenu.hidden = false;
+            // Under the "+"; for the day view's full-width row, where the pointer is.
+            const r = btn.getBoundingClientRect();
+            const mw = addMenu.offsetWidth, mh = addMenu.offsetHeight;
+            let left = r.width > 160 && x ? x - mw / 2 : r.left + r.width / 2 - mw / 2;
+            let top = r.height > 120 && y ? y + 8 : r.bottom + 4;
+            left = Math.max(8, Math.min(left, window.innerWidth - mw - 8));
+            if (top + mh > window.innerHeight - 8) top = (r.height > 120 && y ? y - 8 : r.top - 4) - mh;
+            addMenu.style.left = left + 'px';
+            addMenu.style.top = top + 'px';
+            btn.setAttribute('aria-expanded', 'true');
         }
-        if (!addMenu.el.contains(ev.target) && ev.target !== addMenu.btn) closeAddMenu(false);
+        if (focus) addMenu.querySelector('button').focus();
+    }
+    function hideAddMenu(returnFocus) {
+        clearTimeout(menuTimer);
+        if (!menuFor) return;
+        menuFor.removeAttribute('aria-expanded');
+        if (returnFocus && document.contains(menuFor)) menuFor.focus();
+        menuFor = null;
+        addMenu.hidden = true;
+    }
+    const hideSoon = () => { clearTimeout(menuTimer); menuTimer = setTimeout(() => hideAddMenu(false), 180); };
+
+    gridEl.addEventListener('mouseover', (ev) => {
+        const b = ev.target.closest('[data-action="add"]');
+        if (b) showAddMenu(b, ev.clientX, ev.clientY, false);
     });
-    document.addEventListener('keydown', (ev) => {
-        if (!addMenu) return;
-        const items = [...addMenu.el.querySelectorAll('button')];
+    gridEl.addEventListener('mouseout', (ev) => {
+        const b = ev.target.closest('[data-action="add"]');
+        if (b && !b.contains(ev.relatedTarget) && !addMenu.contains(ev.relatedTarget)) hideSoon();
+    });
+    addMenu.addEventListener('mouseenter', () => clearTimeout(menuTimer));
+    addMenu.addEventListener('mouseleave', (ev) => { if (!(menuFor && menuFor.contains(ev.relatedTarget))) hideSoon(); });
+    addMenu.addEventListener('click', (ev) => {
+        const item = ev.target.closest('[data-add]');
+        if (!item || !menuFor) return;
+        const btn = menuFor, empId = Number(btn.dataset.emp), date = btn.dataset.date;
+        hideAddMenu(false);
+        if (item.dataset.add === 'shift') openNew(empId, date, btn);
+        // Managers start with part of a day (it can switch to whole days); employees ask for whole days off.
+        else if (week.canEdit) openNewAbsence(empId, date, btn);
+        else openAbsence(empId, date, btn);
+    });
+    addMenu.addEventListener('keydown', (ev) => {
+        const items = [...addMenu.querySelectorAll('button')];
         const i = items.indexOf(document.activeElement);
-        if (ev.key === 'Escape') { ev.preventDefault(); closeAddMenu(true); }
-        else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-            ev.preventDefault();
-            items[(i + (ev.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
-        } else if (ev.key === 'Tab') closeAddMenu(false);
+        if (ev.key === 'Escape') { ev.preventDefault(); hideAddMenu(true); }
+        else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); items[(i + (ev.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus(); }
+        else if (ev.key === 'Tab') hideAddMenu(false);
     });
-    window.addEventListener('resize', () => closeAddMenu(false));
-    window.addEventListener('scroll', () => closeAddMenu(false), true);
+    document.addEventListener('pointerdown', (ev) => {
+        if (menuFor && !addMenu.contains(ev.target) && !menuFor.contains(ev.target)) hideAddMenu(false);
+    });
+    window.addEventListener('scroll', () => hideAddMenu(false), true);
 
     // ---------- opening the dialog ----------
     let returnFocus = null;
@@ -422,7 +470,7 @@
     }
 
     function close() {
-        dialog = null; draft = null; drag = null;
+        dialog = null; draft = null; drag = null; absDraft = null; reqView = null;
         dlgRoot.innerHTML = '';
         document.body.classList.remove('dlg-open');
         if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
@@ -511,7 +559,7 @@
         const me = d.date && d.start && d.end && d.start !== d.end ? span({ date: d.date, start: d.start, end: d.end }) : null;
         const overlap = me ? others.sort(byStart).find((o) => { const r = span(o); return me[0] < r[1] && r[0] < me[1]; }) : null;
         const sameDay = others.filter((o) => o.date === d.date && o !== overlap).sort(byStart);
-        const away = wholeAbsOn(d.empId, d.date);
+        const away = wholeAbsOn(d.empId, d.date).filter((a) => !a.pending);  // requests aren't approved yet
         // A part-day absence blocks shifts at the same time (the server checks the same).
         const awayNear = d.date ? week.absences.filter((a) => a.start && a.employeeId === d.empId && near(a.date, d.date)) : [];
         const awayClash = me ? awayNear.find((a) => { const r = spanIn(a, d.date); return me[0] < r[1] && r[0] < me[1]; }) : null;
@@ -554,6 +602,8 @@
         if (dialog === 'shift') dlgRoot.innerHTML = shiftDialogHtml();
         else if (dialog === 'absence') dlgRoot.innerHTML = absenceDialogHtml();
         else if (dialog === 'export') dlgRoot.innerHTML = exportDialogHtml();
+        else if (dialog === 'absence-days') dlgRoot.innerHTML = daysDialogHtml();
+        else if (dialog === 'requests') dlgRoot.innerHTML = requestsDialogHtml();
         else { dlgRoot.innerHTML = ''; return; }
         document.body.classList.add('dlg-open');
         const box = dlgRoot.querySelector('.dlg'); if (box) box.scrollTop = scroll;
@@ -577,8 +627,6 @@
         return 'Update the ' + t.title + ' template to ' + draft.start + '–' + draft.end
             + (bs.length ? ' with breaks ' + bs.map((b) => b.start + '–' + b.end).join(', ') : ' with no breaks');
     };
-    const ICON_CLOCK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>';
-    const ICON_AWAY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><path d="M16 2v4M8 2v4M3 10h18M9.5 14.5l5 5M14.5 14.5l-5 5"></path></svg>';
     const ICON_ALERT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg>';
 
     function shiftDialogHtml() {
@@ -678,7 +726,7 @@
                 if (b < r[1]) parts.push([b, r[1]]);
                 return { s, cut: [a, b], parts };
             }).filter(Boolean) : [];
-        const clash = me ? week.absences.filter((a) => a.employeeId === d.empId && a.id !== d.id && near(a.date, d.date)).find((a) => {
+        const clash = me ? week.absences.filter((a) => a.employeeId === d.empId && a.id !== d.id && !a.pending && near(a.date, d.date)).find((a) => {
             // A whole-day absence covers its date from midnight to midnight.
             const r = spanIn(a.start ? a : { date: a.date, start: '00:00', end: '00:00' }, d.date);
             return me[0] < r[1] && r[0] < me[1];
@@ -716,6 +764,7 @@
 
         return '<div class="overlay" data-do="backdrop"><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="abs-dlg-title">'
             + '<div><h2 id="abs-dlg-title" tabindex="-1">' + (d.id ? 'Edit absence' : 'New absence') + '</h2><div class="muted">' + esc(who.name) + ' · ' + longDate(d.date) + '</div></div>'
+            + (d.id ? '' : lengthSwitch('part'))
             + timeline
             + '<div class="fld"><label for="abs-type">Reason</label><select id="abs-type" class="inp">'
             + REASONS.map((r) => '<option value="' + r[0] + '"' + (r[0] === d.type ? ' selected' : '') + '>' + r[1] + '</option>').join('')
@@ -840,6 +889,168 @@
             + '</div></div>';
     }
 
+    // Keeps the request count on the Schedule menu link in step after approving or declining.
+    function syncSideCount() {
+        if (!week.canEdit) return;
+        const link = document.querySelector('.main-nav a[href$="/schedule"]');
+        if (!link) return;
+        const n = week.requests.length;
+        let count = link.querySelector('.count'), dot = link.querySelector('.side-dot');
+        if (!n) { if (count) count.remove(); if (dot) dot.remove(); return; }
+        if (!count) { count = document.createElement('span'); count.className = 'count'; link.appendChild(count); }
+        count.textContent = n;
+        count.setAttribute('aria-label', n + ' absence requests to review');
+    }
+
+    // ---------- whole-day absence dialog: a manager adds one, an employee asks for one ----------
+    const fmtDay = (iso) => { const d = parseDate(iso); return DAY_NAMES[(d.getUTCDay() + 6) % 7] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()].slice(0, 3); };
+    const fmtRange = (a, b) => a === b ? fmtDay(a) : fmtDay(a) + ' – ' + fmtDay(b);
+
+    // Managers pick how long an absence is: part of one day (times, takes over shift time) or whole days.
+    const lengthSwitch = (mode) => '<div class="abs-mode" role="group" aria-label="How long">'
+        + '<button type="button" data-do="abs-mode" data-mode="part" aria-pressed="' + (mode === 'part') + '"' + (mode === 'part' ? ' class="is-on"' : '') + '>Part of a day</button>'
+        + '<button type="button" data-do="abs-mode" data-mode="days" aria-pressed="' + (mode === 'days') + '"' + (mode === 'days' ? ' class="is-on"' : '') + '>Whole days</button></div>';
+
+    function openAbsence(empId, date, from) {
+        absDraft = { empId: week.canEdit ? empId : ME, type: null, start: date, end: date, comment: '', error: '' };
+        returnFocus = from;
+        dialog = 'absence-days';
+        render({ focus: 'abs-title' });
+    }
+
+    function daysDialogHtml() {
+        const a = absDraft, mgr = week.canEdit;
+        const type = week.absenceTypes.find((t) => t.name === a.type);
+        const needComment = !!(type && type.commentRequired);
+        // Shifts already planned in the period (as far as this view has loaded them): they stay, so say so.
+        const planned = week.shifts.filter((s) => s.employeeId === a.empId && a.start && a.end && s.date >= a.start && s.date <= a.end).sort((x, y) => x.date < y.date ? -1 : 1);
+        const who = emp(a.empId) || { name: '' };
+        const warn = planned.length ? '<div class="warn" role="status">' + esc(mgr ? who.name.split(' ')[0] + ' has ' : 'You have ') + plural(planned.length, 'shift', 'shifts') + ' in this period ('
+            + planned.slice(0, 3).map((s) => fmtDay(s.date) + ' ' + s.start + '–' + s.end).join(', ') + (planned.length > 3 ? ', …' : '') + '). '
+            + (mgr ? 'They stay in the schedule — remove them if needed.' : 'Your manager decides what happens to them.') + '</div>' : '';
+        return '<div class="overlay" data-do="backdrop"><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="abs-title">'
+            + '<form id="abs-form" class="abs-form" novalidate>'
+            + '<div><h2 id="abs-title" tabindex="-1">' + (mgr ? 'Add absence' : 'Ask for time off') + '</h2><div class="muted">'
+            + (mgr ? 'Added by you, so it\'s approved straight away.' : 'Your manager approves or declines it.') + '</div></div>'
+            + (mgr ? lengthSwitch('days') : '')
+            + (mgr ? '<label>Employee<select id="abs-emp">' + week.employees.map((e) => '<option value="' + e.id + '"' + (e.id === a.empId ? ' selected' : '') + '>' + esc(e.name) + '</option>').join('') + '</select></label>' : '')
+            + '<fieldset class="type-choice"><legend>Type</legend>'
+            + week.absenceTypes.map((t) => '<label class="type-option"><input type="radio" name="abs-type" id="abs-type-' + t.name + '" value="' + t.name + '"' + (a.type === t.name ? ' checked' : '') + '><span>' + esc(t.label) + '</span></label>').join('')
+            + '</fieldset>'
+            + '<div class="row"><label>First day<input type="date" id="abs-start" value="' + esc(a.start) + '"></label>'
+            + '<label>Last day<input type="date" id="abs-end" value="' + esc(a.end) + '" min="' + esc(a.start) + '"></label></div>'
+            + '<label><span class="comment-label">Comment <span class="optional' + (needComment ? ' hidden' : '') + '">(optional)</span><span class="required' + (needComment ? '' : ' hidden') + '">(required for ' + esc(type ? type.label : 'Other') + ')</span></span>'
+            + '<textarea id="abs-comment" rows="2" maxlength="500" placeholder="' + (mgr ? 'Anything the team should know' : 'Anything your manager should know') + '">' + esc(a.comment) + '</textarea></label>'
+            + warn
+            + (a.error ? '<div class="err" role="alert">' + ICON_ALERT + esc(a.error) + '</div>' : '')
+            + '<div class="d-actions"><button type="button" class="text-btn" data-do="close">Cancel</button>'
+            + '<button type="submit" class="button" id="abs-save"' + (saving ? ' disabled' : '') + '>' + (saving ? 'Saving…' : mgr ? 'Add absence' : 'Send request') + '</button></div>'
+            + '</form></div></div>';
+    }
+
+    function absenceError() {
+        const a = absDraft;
+        const type = week.absenceTypes.find((t) => t.name === a.type);
+        if (!type) return 'Choose a type';
+        if (!a.start) return 'Choose the first day';
+        if (!a.end) return 'Choose the last day';
+        if (a.end < a.start) return 'The last day can\'t be before the first day';
+        if (type.commentRequired && !a.comment.trim()) return 'Add a comment for ' + type.label + ' absences';
+        return '';
+    }
+
+    async function saveDaysAbsence() {
+        if (saving) return;
+        const err = absenceError();
+        if (err) { absDraft = { ...absDraft, error: err }; render(); return; }
+        saving = true; absDraft = { ...absDraft, error: '' }; render();
+        try {
+            const res = await api('POST', '/absences', { employeeId: absDraft.empId, type: absDraft.type, startDate: absDraft.start, endDate: absDraft.end, comment: absDraft.comment });
+            const start = absDraft.start;
+            saving = false;
+            close();
+            await load();
+            toast(res.message + (inView(start) ? '' : ' · outside this view'));
+        } catch (e) {
+            saving = false;
+            absDraft = { ...absDraft, error: e.message };
+            render();
+        }
+    }
+
+    // ---------- requests dialog: the bell on someone's row ----------
+    function openRequests(empId, focusId, from) {
+        if (!canSeeRequest(empId)) return;
+        reqView = { empId, focus: focusId };
+        returnFocus = from;
+        dialog = 'requests';
+        render({ focus: focusId ? 'req-' + focusId : 'req-title' });
+    }
+
+    function requestsDialogHtml() {
+        const e = emp(reqView.empId) || { name: '' };
+        const list = requestsOf(reqView.empId);
+        const mgr = week.canEdit;
+        const cards = list.map((r) => {
+            const asked = r.requestedAt ? fmtDay(r.requestedAt.slice(0, 10)) : '';
+            return '<div class="req-card' + (r.id === reqView.focus ? ' is-focus' : '') + '" id="req-' + r.id + '" tabindex="-1">'
+                + '<div class="req-top"><span class="type-pill type-' + r.type.toLowerCase() + '">' + esc(r.label) + '</span>'
+                + '<strong>' + fmtRange(r.startDate, r.endDate) + '</strong><span class="muted">· ' + plural(r.days, 'day', 'days') + '</span></div>'
+                + (r.comment ? '<p class="absence-comment">' + esc(r.comment) + '</p>' : '')
+                + '<div class="muted small">Asked ' + asked + (r.requestedByName && r.requestedByName !== e.name ? ' by ' + esc(r.requestedByName) : '') + '</div>'
+                + '<div class="req-actions"><button type="button" class="text-btn" data-do="goto" data-id="' + r.id + '" data-date="' + r.startDate + '">' + ICON_AWAY + 'Go to date</button>'
+                + '<span class="spacer"></span>'
+                + (mgr
+                    ? '<button type="button" class="button secondary" data-do="decline" data-id="' + r.id + '"' + (saving ? ' disabled' : '') + '>Decline</button>'
+                      + '<button type="button" class="button" data-do="approve" data-id="' + r.id + '"' + (saving ? ' disabled' : '') + '>Approve</button>'
+                    : '<button type="button" class="text-btn danger" data-do="withdraw" data-id="' + r.id + '"' + (saving ? ' disabled' : '') + '>Withdraw request</button>')
+                + '</div></div>';
+        }).join('');
+        return '<div class="overlay" data-do="backdrop"><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="req-title">'
+            + '<div><h2 id="req-title" tabindex="-1">' + (mgr ? 'Absence requests' : 'Your requests') + '</h2><div class="muted">'
+            + (mgr ? esc(e.name) + ' · ' : '') + plural(list.length, 'request', 'requests') + ' waiting for approval</div></div>'
+            + cards
+            + (reqView.error ? '<div class="err" role="alert">' + ICON_ALERT + esc(reqView.error) + '</div>' : '')
+            + '<div class="d-actions"><button type="button" class="text-btn" data-do="close">Close</button></div>'
+            + '</div></div>';
+    }
+
+    async function decideRequest(id, what) {
+        if (saving) return;
+        saving = true; reqView = { ...reqView, error: '' }; render();
+        try {
+            const res = what === 'withdraw' ? await api('DELETE', '/absences/' + id) : await api('POST', '/absences/' + id + '/' + what);
+            saving = false;
+            await load();
+            if (requestsOf(reqView.empId).length) { reqView = { ...reqView, focus: null }; render({ focus: 'req-title' }); }
+            else close();
+            toast(res.message);
+        } catch (e) {
+            saving = false;
+            reqView = { ...reqView, error: e.message };
+            render();
+        }
+    }
+
+    function goToRequest(id, date) {
+        location.href = BASE + '/schedule?view=' + VIEW + '&date=' + date + '&req=' + id;
+    }
+
+    dlgRoot.addEventListener('submit', (ev) => { if (ev.target.id === 'abs-form') { ev.preventDefault(); saveDaysAbsence(); } });
+    dlgRoot.addEventListener('change', (ev) => {
+        if (dialog !== 'absence-days') return;
+        const t = ev.target;
+        if (t.name === 'abs-type') { absDraft = { ...absDraft, type: t.value, error: '' }; render({ focus: t.id }); }
+        else if (t.id === 'abs-emp') { absDraft = { ...absDraft, empId: Number(t.value) }; render({ focus: 'abs-emp' }); }
+        else if (t.id === 'abs-start' && t.value) {
+            absDraft = { ...absDraft, start: t.value, end: absDraft.end && absDraft.end >= t.value ? absDraft.end : t.value };
+            render({ focus: 'abs-start' });
+        } else if (t.id === 'abs-end' && t.value) { absDraft = { ...absDraft, end: t.value }; render({ focus: 'abs-end' }); }
+    });
+    dlgRoot.addEventListener('input', (ev) => {
+        if (dialog === 'absence-days' && ev.target.id === 'abs-comment') absDraft.comment = ev.target.value;
+    });
+
     // ---------- dialog events ----------
     const selectTemplate = (t) => { draft = { ...draft, title: t.title, start: t.start, end: t.end, tint: t.tint, tplId: t.id, breaks: tplBreaks(t), listOpen: false }; };
     function createFromQuery() {
@@ -868,9 +1079,12 @@
         }
         if (what === 'remove-break') { draft = { ...draft, breaks: draft.breaks.filter((b) => b.id !== btn.dataset.bid) }; render(); }
         if (what === 'save') await (dialog === 'absence' ? saveAbsence() : save());
+        if (what === 'abs-mode') switchLength(btn.dataset.mode);
         if (what === 'delete') await (dialog === 'absence' ? removeAbsence() : remove());
         if (what === 'update-template') await updateTemplate();
         if (what === 'export') doExport();
+        if (what === 'approve' || what === 'decline' || what === 'withdraw') await decideRequest(Number(btn.dataset.id), what);
+        if (what === 'goto') goToRequest(Number(btn.dataset.id), btn.dataset.date);
     });
 
     dlgRoot.addEventListener('input', (ev) => {
@@ -956,7 +1170,7 @@
     });
 
     function trapFocus(ev) {
-        const els = [...dlgRoot.querySelectorAll('button:not([disabled]), input, select')].filter((e) => e.offsetParent !== null);
+        const els = [...dlgRoot.querySelectorAll('button:not([disabled]), input, select, textarea')].filter((e) => e.offsetParent !== null);
         if (!els.length) return;
         const first = els[0], last = els[els.length - 1];
         if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
@@ -1023,13 +1237,30 @@
         }
     }
 
+    // Moves between the part-day and the whole-day absence dialog, keeping who, when and the reason.
+    function switchLength(mode) {
+        const back = returnFocus;
+        if (mode === 'days' && dialog === 'absence') {
+            const { empId, date, type } = draft;
+            draft = null;
+            openAbsence(empId, date, back);
+            absDraft = { ...absDraft, type };
+            render({ focus: 'abs-title' });
+        } else if (mode === 'part' && dialog === 'absence-days') {
+            const { empId, start, type } = absDraft;
+            absDraft = null;
+            openNewAbsence(empId, start, back);
+            if (type) { draft = { ...draft, type }; render({ focus: 'abs-dlg-title' }); }
+        }
+    }
+
     async function saveAbsence() {
         const v = deriveAbs();
         if (!v.canSave || saving) return;
         saving = true; draft = { ...draft, error: '' }; render();
         try {
             const body = { employeeId: draft.empId, date: draft.date, type: draft.type, start: draft.start, end: draft.end };
-            const res = draft.id ? await api('PUT', '/absences/' + draft.id, body) : await api('POST', '/absences', body);
+            const res = draft.id ? await api('PUT', '/absences/part-day/' + draft.id, body) : await api('POST', '/absences/part-day', body);
             const wasEdit = !!draft.id;
             const date = draft.date;
             saving = false;
@@ -1051,7 +1282,7 @@
         if (!draft || !draft.id || saving) return;
         saving = true; render();
         try {
-            const res = await api('DELETE', '/absences/' + draft.id);
+            const res = await api('DELETE', '/absences/part-day/' + draft.id);
             saving = false;
             close();
             await load();

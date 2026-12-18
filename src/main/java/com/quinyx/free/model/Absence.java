@@ -86,11 +86,6 @@ public class Absence {
         return startTime != null && endTime != null;
     }
 
-    /** "10:00–12:00" for a part-day absence, otherwise null. */
-    public String getTimeText() {
-        return isPartDay() ? startTime + "–" + endTime : null;
-    }
-
     public boolean isPending() {
         return status == AbsenceStatus.PENDING;
     }

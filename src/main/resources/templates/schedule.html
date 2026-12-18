@@ -4,7 +4,7 @@
 <body>
 <div th:replace="~{fragments/layout :: shell('schedule', ~{::main})}">
 <main class="page schedule-page" id="schedule"
-      th:attr="data-view=${view},data-date=${date},data-from=${from},data-to=${to},data-csrf-header=${_csrf.headerName},data-csrf-token=${_csrf.token},data-export-url=@{/schedule/export.csv},data-api=@{/api}">
+      th:attr="data-me=${#authentication.principal.userId()},data-view=${view},data-date=${date},data-from=${from},data-to=${to},data-csrf-header=${_csrf.headerName},data-csrf-token=${_csrf.token},data-export-url=@{/schedule/export.csv},data-api=@{/api}">
     <div th:if="${param.welcome}" class="alert success">Your account is ready. Click an empty slot to add your first shift.</div>
 
     <div class="schedule-head">
@@ -35,7 +35,8 @@
                th:attr="aria-current=${v == view} ? 'page' : null">Week</a>
         </nav>
         <div class="spacer"></div>
-        <span class="muted hint" sec:authorize="hasAnyRole('MANAGER','ADMIN')">Click + to add a shift or an absence</span>
+        <span class="muted hint" sec:authorize="hasAnyRole('MANAGER','ADMIN')">Point at + to add a shift or an absence</span>
+        <span class="muted hint" sec:authorize="hasRole('USER')">Point at + in your row to ask for time off</span>
     </div>
 
     <div class="grid-wrap" id="grid" aria-live="polite"><p class="muted grid-loading">Loading the schedule…</p></div>
