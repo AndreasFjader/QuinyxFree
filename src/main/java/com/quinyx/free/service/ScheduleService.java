@@ -380,7 +380,13 @@ public class ScheduleService {
             breaks.sort(Comparator.comparingLong(b -> b[0]));
             long lastEnd = Long.MIN_VALUE;
             for (long[] b : breaks) {
-                if (b[0] <= from || b[1] >= to || b[0] < lastEnd) continue;  // outside, at an edge, or overlapping
+                if (b[0] < lastEnd) continue;  // overlapping
+                if (b[0] <= from || b[1] >= to) {
+                    // Reaches past the shift back on the schedule, into time another absence still holds: that absence
+                    // keeps it, so it comes back when that one goes too.
+                    handOver(absence, w.getShiftTitle(), b, from, to, day);
+                    continue;
+                }
                 target.getBreaks().add(new ShiftBreak(clock(b[0]), clock(b[1])));
                 lastEnd = b[1];
             }
@@ -389,6 +395,34 @@ public class ScheduleService {
         }
         absence.getAbsorbedWork().clear();
         return restored;
+    }
+
+    /**
+     * Gives a break that doesn't fit a restored shift ({@code from}–{@code to}, minutes from midnight on {@code day}) to
+     * the employee's other part-day absence whose absorbed piece of the same shift starts where the shift now ends, or
+     * ends where it now starts. Without such a neighbour the break is dropped, as it lies outside the shift.
+     */
+    private void handOver(Absence restoring, String title, long[] b, long from, long to, LocalDate day) {
+        boolean atEnd = b[0] <= to && b[1] >= to, atStart = b[0] <= from && b[1] >= from;  // touches or crosses that edge
+        if (!atEnd && !atStart) return;
+        for (Absence other : absenceRepository.findByEmployeeIdAndStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+                restoring.getEmployee().getId(), AbsenceStatus.APPROVED, day.plusDays(2), day.minusDays(2))) {
+            if (other.getId().equals(restoring.getId()) || !other.isPartDay()) continue;
+            long[] me = span(other.getStartDate(), other.getStartTime(), other.getEndTime(), day);
+            for (AbsorbedWork w : other.getAbsorbedWork()) {
+                if (!w.getShiftTitle().equals(title)) continue;
+                long s = ChronoUnit.DAYS.between(day, other.getStartDate()) * 1440 + w.getStart().toSecondOfDay() / 60;
+                if (s < me[0]) s += 1440;
+                long e = s + minutesBetween(w.getStart(), w.getEnd());
+                if ((atEnd && s == to) || (atStart && e == from)) {
+                    String text = HM.format(clock(b[0])) + "-" + HM.format(clock(b[1]));
+                    w.setBreaks(w.getBreaks() == null ? text : w.getBreaks() + "," + text);
+                    w.setBreakMinutes(w.getBreakMinutes() + (int) Math.max(0, Math.min(b[1], e) - Math.max(b[0], s)));
+                    absenceRepository.save(other);
+                    return;
+                }
+            }
+        }
     }
 
     /** A shift's breaks as minutes on the same scale as {@code shiftStart}, the shift's start. */

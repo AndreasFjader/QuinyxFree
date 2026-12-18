@@ -282,9 +282,12 @@
                     const sh = it.x;
                     const bm = breakMins(sh);
                     h += hrs(sh.start, sh.end) - bm / 60;
-                    const label = 'Shift for ' + e.name + ', ' + LONG_DAYS[i] + ' ' + sh.start + '–' + sh.end + ', ' + sh.title;
+                    // Each break on its own line with its times, earliest first, so 2 × 15 min isn't read as one 30 min break.
+                    const sorted = sh.breaks.slice().sort((p, q) => (mins(p.start) - mins(sh.start) + 1440) % 1440 - (mins(q.start) - mins(sh.start) + 1440) % 1440);
+                    const brk = sorted.map((b) => 'Break ' + b.start + '–' + b.end);
+                    const label = 'Shift for ' + e.name + ', ' + LONG_DAYS[i] + ' ' + sh.start + '–' + sh.end + ', ' + sh.title + (brk.length ? ', ' + brk.join(', ') : '');
                     const body = '<span class="s-time">' + sh.start + '–' + sh.end + '</span><span class="s-title">' + esc(sh.title) + '</span>'
-                        + (bm ? '<span class="s-break">' + bm + ' min break</span>' : '');
+                        + sorted.map((b) => '<span class="s-break">Break <span class="s-nw">' + b.start + '–' + b.end + '</span></span>').join('');
                     inner += week.canEdit
                         ? '<button type="button" class="shift t-' + esc(sh.tint) + '" data-action="edit" data-id="' + sh.id + '" aria-haspopup="dialog" aria-label="Edit ' + esc(label) + '">' + body + '</button>'
                         : '<div class="shift is-static t-' + esc(sh.tint) + '" aria-label="' + esc(label) + '">' + body + '</div>';

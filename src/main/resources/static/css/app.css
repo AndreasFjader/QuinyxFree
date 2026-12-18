@@ -349,7 +349,12 @@ button.m-shift.t-sage:hover { background: #C0D8CB; } button.m-shift.t-sand:hover
 /* Several shifts on one day */
 .d-track button.d-add.is-behind { inset: 0; z-index: 0; border: none; border-radius: 0; color: transparent; }
 .d-track button.d-add.is-behind:hover, .d-track button.d-add.is-behind:focus-visible { background: rgba(0,72,81,.04); color: transparent; box-shadow: inset 0 0 0 1.5px #A2B5C3; }
-.cell.is-stacked .shift { flex: none; }
+/* A shift or absence in the week grid is sized by its own content only (one line per break), never stretched by others in the row. */
+.cell .shift { flex: none; min-height: 68px; }
+.cell .shift > span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A break's times never get cut off: in a narrow column "Break" wraps above them instead. */
+.cell .shift > span.s-break { white-space: normal; overflow: visible; }
+.s-nw { white-space: nowrap; }
 .cell button.add.add-more { flex: none; height: 22px; font-size: 15px; line-height: 1; opacity: 0; }
 .cell:hover button.add.add-more, .cell button.add.add-more:focus-visible { opacity: 1; }
 @media (hover: none) { .cell button.add.add-more, button.m-add { opacity: 1; } }
